@@ -138,6 +138,61 @@ class TestCategorize(TempProjectCase):
         self.assertEqual([u for u, _ in self.preview["removed"]], ["u-gone"])
 
 
+class TestPatchAccounting(TempProjectCase):
+    """Lote 3: o diff é conferido pelo RESULTADO, não por confiança."""
+
+    def _tampered(self, **changes):
+        p = {k: (list(v) if isinstance(v, list) else v)
+             for k, v in self.preview.items()}
+        p.update(changes)
+        return p
+
+    def test_real_diff_closes(self):
+        self.assertEqual(self.preview["accounting_errors"], [])
+
+    def test_lost_category_surfaces_as_broken_intact(self):
+        # Se a categoria "removida" sumisse, u-gone viraria "intacta" — mas
+        # o dump novo não tem o texto dela → a verificação acusa.
+        p = self._tampered(removed=[])
+        errs = pch.verify_patch_accounting(p, self.old_data, self.new_data)
+        self.assertTrue(any("intactas" in e and "u-gone" in e for e in errs), errs)
+
+    def test_intact_changed_behind_diff_is_reported(self):
+        new_data = {"strings": {k: dict(v)
+                                for k, v in self.new_data["strings"].items()}}
+        new_data["strings"]["u-keep"]["Text"] = "Changed behind the diff."
+        errs = pch.verify_patch_accounting(self.preview, self.old_data, new_data)
+        self.assertTrue(any("intactas" in e and "u-keep" in e for e in errs), errs)
+
+    def test_uuid_in_two_categories_is_reported(self):
+        p = self._tampered(removed=self.preview["removed"]
+                           + [("u-word", "Open the door")])
+        errs = pch.verify_patch_accounting(p, self.old_data, self.new_data)
+        self.assertTrue(any("duas categorias" in e for e in errs), errs)
+
+    def test_modified_with_same_text_is_reported(self):
+        p = self._tampered(modified=[("u-word", "Open the door", "Open the door")])
+        errs = pch.verify_patch_accounting(p, self.old_data, self.new_data)
+        self.assertTrue(any("modificadas" in e for e in errs), errs)
+
+    def test_new_that_already_existed_is_reported(self):
+        p = self._tampered(new=self.preview["new"] + [("u-keep", "anything")])
+        errs = pch.verify_patch_accounting(p, self.old_data, self.new_data)
+        self.assertTrue(any("'novas' que já existiam" in e for e in errs), errs)
+
+    def test_removed_still_in_new_dump_is_reported(self):
+        p = self._tampered(removed=[("u-keep", "The voidship drifts.")])
+        errs = pch.verify_patch_accounting(p, self.old_data, self.new_data)
+        self.assertTrue(any("'removidas' ainda no dump novo" in e for e in errs), errs)
+
+    def test_moved_with_empty_pt_is_reported(self):
+        moved = list(self.preview["moved"][0])
+        moved[3] = ""
+        p = self._tampered(moved=[tuple(moved)])
+        errs = pch.verify_patch_accounting(p, self.old_data, self.new_data)
+        self.assertTrue(any("PT vazio" in e for e in errs), errs)
+
+
 class TestDelta(TempProjectCase):
     def test_delta_has_only_new_and_modified(self):
         delta = pch.build_delta(self.preview, self.new_data)

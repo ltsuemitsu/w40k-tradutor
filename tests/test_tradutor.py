@@ -22,8 +22,10 @@ from tradutor import (
     atomic_save,
     estimate_tokens,
     fullize_text,
+    fullize_tag_violations,
     is_eula,
     load_blacklist,
+    localize_gender_tags,
     should_skip,
     split_batch,
 )
@@ -285,6 +287,65 @@ class TestSmartGlossary(unittest.TestCase):
         self.assertEqual(g.entries, {})
         self.assertFalse(g.should_preserve("Plasma Gun"))
 
+    def _write(self, name, data):
+        path = os.path.join(self._tmp.name, name)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        return path
+
+    def test_one_malformed_entry_does_not_kill_glossary(self):
+        """BUG FIX: 1 entrada sem term_english derrubava o arquivo inteiro em
+        silêncio e o índice de preserve ficava VAZIO (run pagava tudo)."""
+        data = {"metadata": {}, "terms": [
+            {"term_translated": "_sem_en"},            # inválida
+            "lixo",                                    # inválida
+            _term("Plasma Gun", "Arma de Plasma", "item", True),
+        ]}
+        g = SmartGlossary(self._write("mixed.json", data), preserve_mode="preserve")
+        self.assertEqual(len(g.skipped), 2)
+        self.assertEqual(g.sanity()["loaded"], 1)
+        self.assertTrue(g.sanity()["ok"])
+        kind, terms = g.classify_preserve("Equip the Plasma Gun now.")
+        self.assertEqual(kind, "inline")
+        self.assertEqual(terms, ["Plasma Gun"])
+
+    def test_corrupt_file_is_reported_not_silenced(self):
+        path = os.path.join(self._tmp.name, "corrupt.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{terms: [")
+        g = SmartGlossary(path, preserve_mode="preserve")
+        self.assertIsNotNone(g.load_error)
+        self.assertFalse(g.sanity()["ok"])   # main() aborta com exit 2
+
+    def test_all_entries_invalid_is_not_ok(self):
+        path = self._write("allbad.json", {"terms": ["x", 1, None]})
+        g = SmartGlossary(path, preserve_mode="preserve")
+        self.assertEqual(len(g.skipped), 3)
+        self.assertFalse(g.sanity()["ok"])
+
+    def test_lookaround_matches_terms_ending_in_paren_or_punct(self):
+        """BUG FIX: \\b nunca casava "…(Imperium)" / "Attention!" / "'Eclipse'"."""
+        data = {"metadata": {}, "terms": [
+            _term("Advanced Skill: Lore (Imperium)", "Perícia Avançada: Saber (Imperium)", "skill", True),
+            _term("Attention!", "Atenção!", "ui", True),
+            _term("Anti-Psychic Module 'Eclipse'", "Módulo Antipsíquico 'Eclipse'", "item", True),
+        ]}
+        g = SmartGlossary(self._write("parens.json", data), preserve_mode="preserve")
+        for phrase in (
+            "Requires Advanced Skill: Lore (Imperium) rank 2.",
+            "Attention! The enemy is near.",
+            "Install the Anti-Psychic Module 'Eclipse' first.",
+        ):
+            self.assertEqual(g.classify_preserve(phrase)[0], "inline", phrase)
+
+    def test_term_protector_lookaround(self):
+        text = "Requires Advanced Skill: Lore (Imperium) and Attention! now."
+        terms = ["Advanced Skill: Lore (Imperium)", "Attention!"]
+        t, ph = TermProtector.protect(text, terms)
+        self.assertNotIn("Lore (Imperium)", t)
+        self.assertNotIn("Attention!", t)
+        self.assertEqual(TermProtector.restore(t, ph), text)
+
 
 class TestFullize(unittest.TestCase):
     def test_replaces_en_with_pt(self):
@@ -300,6 +361,66 @@ class TestFullize(unittest.TestCase):
         en_to_pt = {"Gun": "Arma", "Plasma Gun": "Arma de Plasma"}
         out = fullize_text("Plasma Gun", en_to_pt)
         self.assertEqual(out, "Arma de Plasma")
+
+    def test_never_touches_tag_bodies(self):
+        """LOCKED (PO): o parâmetro de {g|Encyclopedia:…}, {g|ib:…} é ID —
+        traduzir quebra o link no jogo (901 tags no DH Full, 29+8 no RT Full)."""
+        en_to_pt = {"Psyker": "Psíquico", "Medikit": "Kit Médico", "Influence": "Influência"}
+        src = "{g|Encyclopedia:Psyker} {g|ib:Medikit} Psyker with Medikit {g|Encyclopedia:Influence}"
+        out = fullize_text(src, en_to_pt)
+        self.assertEqual(out, "{g|Encyclopedia:Psyker} {g|ib:Medikit} Psíquico with Kit Médico "
+                              "{g|Encyclopedia:Influence}")
+        self.assertFalse(fullize_tag_violations(src, out))
+
+    def test_mf_sides_change_together_or_not_at_all(self):
+        en_to_pt = {"Your Lordship": "Vossa Senhoria"}
+        # só um lado é termo do glossário → tag fica intacta (sem meio traduzido)
+        self.assertEqual(fullize_text("{mf|Your Lordship|Your Ladyship}", en_to_pt),
+                         "{mf|Your Lordship|Your Ladyship}")
+        both = {"Your Lordship": "Vossa Senhoria", "Your Ladyship": "Vossa Senhoria"}
+        self.assertEqual(fullize_text("{mf|Your Lordship|Your Ladyship}", both),
+                         "{mf|Vossa Senhoria|Vossa Senhoria}")
+        self.assertFalse(fullize_tag_violations("{mf|a|b}", "{mf|x|y}"))
+
+    def test_tag_violation_detector(self):
+        self.assertTrue(fullize_tag_violations("{g|Psyker}", "{g|Psíquico}"))
+        self.assertFalse(fullize_tag_violations("Psyker", "Psíquico"))
+
+    def test_gender_pairs_added(self):
+        self.assertEqual(localize_gender_tags("{mf|Your Lordship|Your Ladyship}"),
+                         "{mf|Sua senhoria|Sua senhoria}")
+        self.assertEqual(localize_gender_tags("{mf|my lord|my lady}"),
+                         "{mf|meu lorde|minha lady}")
+
+
+class TestProcessBatchTermDropped(unittest.TestCase):
+    """Termo travado que o LLM 'esquece' é marcado (_term_dropped) para a auditoria."""
+
+    def _run(self, keep_term):
+        import tradutor
+        text = "Equip the Plasma Gun now."
+        _, ph = TermProtector.protect(text, ["Plasma Gun"])
+        token = next(iter(ph))
+        protected, _ = TermProtector.protect(TagProtector.protect(text)[0], ["Plasma Gun"])
+
+        class FakeEngine:
+            def translate_batch(self, protected_texts, system_prompt, keys, user_extra=""):
+                return [protected_texts[0] if keep_term else protected_texts[0].replace(token, "")]
+
+        orig = tradutor.get_engine
+        tradutor.get_engine = lambda m, t: FakeEngine()
+        try:
+            return tradutor.process_batch(
+                [("u1", {"Text": text, "Offset": 0, "_preserve_terms": ["Plasma Gun"]})],
+                "sys", "fake", 0.0, dry_run=False)
+        finally:
+            tradutor.get_engine = orig
+
+    def test_dropped_term_is_flagged(self):
+        self.assertTrue(self._run(keep_term=False)["u1"].get("_term_dropped"))
+
+    def test_kept_term_is_not_flagged(self):
+        self.assertFalse(self._run(keep_term=True)["u1"].get("_term_dropped"))
 
 
 class TestSkipAndEula(unittest.TestCase):

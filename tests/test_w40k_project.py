@@ -345,6 +345,72 @@ class TestAdoption(TempDirCase):
                          wp.sha256_of_file(dest))
         self.assertTrue(self.project.has_input())
 
+    def test_overwrite_keeps_backup(self):
+        """BUG FIX: set_input/adopt_files sobrescreviam input/ e output/
+        sem nenhuma cópia — um master pronto podia se perder num clique."""
+        self.project.set_input(self.en)
+        self.project.adopt_files({wp.ROLE_FULL: self.full})
+        self.assertEqual(list((self.project.root / "backups").iterdir()), [])
+        # Nova versão do dump com o MESMO nome → a anterior vai p/ backups/.
+        newer = dict(EN_TEXTS)
+        newer["u-new"] = "A brand new string."
+        make_loc(self.src / "enGB.json", newer)
+        self.project.set_input(self.src / "enGB.json")
+        pt_new = dict(PT_FULL_TEXTS)
+        pt_new["u-new"] = "Uma string nova."
+        make_loc(self.src / "saida_full.json", pt_new)
+        self.project.adopt_files({wp.ROLE_FULL: self.src / "saida_full.json"})
+        bdir = self.project.root / "backups"
+        backups = sorted(p.name for p in bdir.iterdir())
+        self.assertEqual(len(backups), 2, backups)
+        old_input = next(p for p in bdir.iterdir()
+                         if p.name.endswith("_enGB.json"))
+        old_full = next(p for p in bdir.iterdir()
+                        if p.name.endswith("_saida_full.json"))
+        self.assertEqual(len(wp.load_localization(old_input)["strings"]),
+                         len(EN_TEXTS))
+        self.assertEqual(len(wp.load_localization(old_full)["strings"]),
+                         len(PT_FULL_TEXTS))
+        self.assertEqual(self.project.state["input"]["strings"],
+                         len(EN_TEXTS) + 1)
+        self.assertEqual(self.project.track_status("full")["translated"],
+                         len(PT_FULL_TEXTS) + 1)
+
+    def test_rename_uses_registry_and_backs_up_target(self):
+        """BUG FIX: a trilha era inferida pelo NOME do arquivo ('preserved' no
+        nome → Preservada, senão Full) e o alvo existente era sobrescrito
+        sem cópia. Agora o papel vem do registro e o alvo vai p/ backups/."""
+        self.project.set_input(self.en)
+        self.project.adopt_files({wp.ROLE_PRESERVED: self.pres})
+        old_master = self.src / "ptBR_full_1.6.0.0.json"
+        make_loc(old_master, PT_FULL_TEXTS)
+        self.project.adopt_files({wp.ROLE_FULL: old_master})
+        # Alvo que já existe e NÃO é o master registrado → será substituído.
+        target = self.project.root / "output" / "ptBR_full_1.7.1.5.json"
+        target.write_text('{"strings": {"x": {"Text": "antigo"}}}',
+                          encoding="utf-8")
+        renamed = self.project.rename_files_to_version("1.7.1.5",
+                                                       include_input=True)
+        self.assertEqual({old for old, _ in renamed},
+                         {"saida_preserved.json", "ptBR_full_1.6.0.0.json",
+                          "enGB.json"})
+        pres, full, inp = (self.project.track_path("preserved"),
+                           self.project.track_path("full"),
+                           self.project.input_path())
+        self.assertIsNotNone(pres)
+        self.assertIsNotNone(full)
+        self.assertIsNotNone(inp)
+        assert pres is not None and full is not None and inp is not None
+        self.assertEqual(pres.name, "ptBR_preserved_1.7.1.5.json")
+        self.assertEqual(full.name, "ptBR_full_1.7.1.5.json")
+        self.assertEqual(inp.name, "enGB_1.7.1.5.json")
+        self.assertEqual(len(wp.load_localization(full)["strings"]), len(PT_FULL_TEXTS))
+        backups = list((self.project.root / "backups").iterdir())
+        self.assertEqual(len(backups), 1)
+        self.assertIn("pre-rename_ptBR_full_1.7.1.5.json", backups[0].name)
+        self.assertEqual(wp.load_localization(backups[0])["strings"]["x"]["Text"],
+                         "antigo")
+
     def test_track_progress(self):
         self.assertIsNone(self.project.track_progress("preserved"))
         self.project.set_input(self.en)

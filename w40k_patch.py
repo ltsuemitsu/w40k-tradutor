@@ -44,6 +44,107 @@ STATUS_MODIFIED = "modified"
 # Diff e categorias (grátis)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def verify_patch_accounting(preview: Dict[str, Any],
+                            old_data: Dict[str, Any],
+                            new_data: Dict[str, Any]) -> List[str]:
+    """Invariante independente do diff (Lote 3): confere o RESULTADO.
+
+    Todo UUID do dump antigo tem que estar em exatamente uma categoria
+    (intacta / modificada / movida / removida / esvaziada) e todo UUID do
+    dump novo em exatamente uma (intacta / modificada / movida-alvo / nova /
+    esvaziada). Strings que o detect_update pulasse por qualquer motivo
+    (texto vazio, tipo estranho) apareceriam como 'fora da contabilidade'.
+    Retorna [] quando tudo fecha.
+    """
+    errors: List[str] = []
+    old_s = old_data.get("strings", {})
+    new_s = new_data.get("strings", {})
+
+    def _uuids(items, idx):
+        return {str(item[idx]) for item in items}
+
+    # categorize_patch não expõe as intactas; recomputa por diferença
+    old_cat: Dict[str, str] = {}
+    dup: List[str] = []
+
+    def _put(uuid: str, cat: str) -> None:
+        if uuid in old_cat and old_cat[uuid] != cat:
+            dup.append(f"{uuid} em {old_cat[uuid]} e {cat}")
+        old_cat[uuid] = cat
+
+    for uuid, _, _ in preview["modified"]:
+        _put(uuid, "modificada")
+    for old_uuid, _, _, _ in preview["moved"]:
+        _put(old_uuid, "movida")
+    for uuid, _ in preview["removed"]:
+        _put(uuid, "removida")
+    for uuid, _ in preview["emptied"]:
+        _put(uuid, "esvaziada")
+    accounted = set(old_cat)
+    intact = {str(k) for k in old_s if str(k) not in accounted}
+    for uuid in intact:
+        _put(uuid, "intacta")
+    missing_old = [str(k) for k in old_s
+                   if isinstance(old_s[k], dict) and str(k) not in old_cat]
+    if missing_old:
+        errors.append(f"{len(missing_old)} UUIDs do dump antigo fora da "
+                      f"contabilidade: {missing_old[:5]}")
+    if dup:
+        errors.append(f"UUIDs em duas categorias: {dup[:5]}")
+    # Intactas precisam ser REALMENTE iguais (não por confiança no diff)
+    wrong_intact = [u for u in intact
+                    if str((new_s.get(u) or {}).get("Text", "")) !=
+                    str((old_s.get(u) or {}).get("Text", ""))]
+    if wrong_intact:
+        errors.append(f"{len(wrong_intact)} 'intactas' com texto diferente "
+                      f"no dump novo: {wrong_intact[:5]}")
+
+    # Lado novo
+    new_cat: Dict[str, str] = {}
+    moved_targets = _uuids(preview["moved"], 1)
+    for uuid, _ in preview["new"]:
+        new_cat[uuid] = "nova"
+    for uuid, _, _ in preview["modified"]:
+        new_cat[uuid] = "modificada"
+    for uuid, _ in preview["emptied"]:
+        new_cat[uuid] = "esvaziada"
+    for uuid in moved_targets:
+        new_cat[uuid] = "movida"
+    for uuid in (str(k) for k in new_s if str(k) not in new_cat):
+        new_cat[uuid] = "intacta"
+    missing_new = [str(k) for k in new_s
+                   if isinstance(new_s[k], dict) and str(k) not in new_cat]
+    if missing_new:
+        errors.append(f"{len(missing_new)} UUIDs do dump novo fora da "
+                      f"contabilidade: {missing_new[:5]}")
+    # Novas nunca existiram no dump antigo; modificadas diferem de fato
+    stale_new = [u for u, _ in preview["new"] if u in old_s]
+    if stale_new:
+        errors.append(f"{len(stale_new)} 'novas' que já existiam: {stale_new[:5]}")
+    same_modified = [u for u, new_text, old_text in preview["modified"]
+                     if new_text == old_text]
+    if same_modified:
+        errors.append(f"{len(same_modified)} 'modificadas' com texto igual: "
+                      f"{same_modified[:5]}")
+    # Esvaziadas: agora em branco, antes não
+    bad_emptied = [u for u, old_text in preview["emptied"]
+                   if str((new_s.get(u) or {}).get("Text", "")).strip()
+                   or not old_text.strip()]
+    if bad_emptied:
+        errors.append(f"{len(bad_emptied)} 'esvaziadas' inconsistentes: {bad_emptied[:5]}")
+    # Removidas: não existem mais no dump novo
+    back_removed = [u for u, _ in preview["removed"] if u in new_s]
+    if back_removed:
+        errors.append(f"{len(back_removed)} 'removidas' ainda no dump novo: {back_removed[:5]}")
+    # Movidas: texto idêntico e PT reaproveitado não vazio
+    for old_uuid, new_uuid, text, pt_text in preview["moved"]:
+        if str((new_s.get(new_uuid) or {}).get("Text", "")) != text:
+            errors.append(f"movida {old_uuid}→{new_uuid}: texto difere")
+        if not pt_text.strip():
+            errors.append(f"movida {old_uuid}→{new_uuid}: PT vazio")
+    return errors
+
+
 def categorize_patch(old_data: Dict[str, Any],
                      new_data: Dict[str, Any],
                      pt_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -103,7 +204,7 @@ def categorize_patch(old_data: Dict[str, Any],
 
     changed = (len(new_list) + len(modified) + len(moved)
                + len(removed) + len(emptied))
-    return {
+    preview = {
         "total_new_dump": len(new_s),
         "changed": changed,
         "new": new_list,
@@ -113,6 +214,9 @@ def categorize_patch(old_data: Dict[str, Any],
         "emptied": emptied,
         "unchanged": len(diff["unchanged_keys"]),
     }
+    # Lote 3: verificação independente do resultado (não confiar no diff)
+    preview["accounting_errors"] = verify_patch_accounting(preview, old_data, new_data)
+    return preview
 
 
 # ─────────────────────────────────────────────────────────────────────────────

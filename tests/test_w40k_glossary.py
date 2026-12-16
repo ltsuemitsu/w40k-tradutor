@@ -110,7 +110,7 @@ class TestCrud(TempDirCase):
         self.assertEqual(n["term_translated"], "X")
         self.assertEqual(n["category"], gl.DEFAULT_CATEGORY)
         self.assertTrue(n["preserve"])
-        self.assertFalse(n["inline"])
+        self.assertTrue(n["inline"])  # LOCKED: termos novos travam em frases
         self.assertEqual(n["confidence"], "medium")
         self.assertIn("created_at", n)
 
@@ -367,6 +367,96 @@ class TestWikiSeed(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             gl.wiki_fetch_live("xyz-nada", opener=lambda r, timeout=0: _Resp())
+
+
+class TestToolWritesMatchEngineReads(TempDirCase):
+    """LOCKED (PO, dez/2026): o que as ferramentas GRAVAM é o que o motor LÊ.
+    Antes as ferramentas gravavam inline=False e o motor tratava ausência
+    como True — termo novo da GUI nunca travava dentro de uma frase."""
+
+    def test_normalized_entry_is_inline_locked_for_engine(self):
+        import tradutor
+        e = gl.normalize_entry({"term_english": "Lord Captain",
+                                "term_translated": "Capitão Senhor",
+                                "category": "archetype"})
+        self.assertTrue(e["inline"])
+        path = make_glossary(self.tmp, [e])
+        sg = tradutor.SmartGlossary(str(path), preserve_mode="preserve")
+        kind, terms = sg.classify_preserve("The Lord Captain gives an order.")
+        self.assertEqual(kind, "inline")
+        self.assertEqual(terms, ["Lord Captain"])
+
+    def test_scan_candidates_and_llm_rows_are_inline(self):
+        rows = [{"en": "Miraculist", "pt": "Miraculista", "category": "talent",
+                 "usage_count": 3, "context": "type=talent"}]
+        out = gl.entries_from_candidate_rows(rows)
+        self.assertTrue(all(r["inline"] for r in out))
+        self.assertTrue(all(r["preserve"] for r in out))
+
+    def test_scan_project_candidates_inline_default(self):
+        project = wp.Project.create(self.tmp / "proj")
+        loc = self.tmp / "enGB.json"
+        strings = {f"u{i}": {"Offset": i,
+                             "Text": f"Zealot of the Processional guards bay {i}."}
+                   for i in range(5)}
+        loc.write_text(json.dumps({"strings": strings}), encoding="utf-8")
+        project.set_input(loc)
+        gloss = make_glossary(self.tmp, [])
+        cands = gl.scan_project_candidates(project, gloss, min_count=3)
+        self.assertTrue(cands)
+        self.assertTrue(all(c.get("inline", True) for c in cands))
+
+    def test_as_bool_strict(self):
+        self.assertTrue(gl._as_bool("false", True) is False)
+        self.assertTrue(gl._as_bool("no", True) is False)
+        self.assertTrue(gl._as_bool("true", False) is True)
+        self.assertTrue(gl._as_bool("não", True) is False)
+        self.assertTrue(gl._as_bool(None, False) is False)
+        self.assertTrue(gl._as_bool(1, False) is True)
+        self.assertTrue(gl._as_bool("talvez", True) is True)  # desconhecido → default
+
+
+class TestParseSuggestionsShapes(TempDirCase):
+    """parse_llm_suggestions aceita todas as formas que o LLM devolve."""
+
+    def _parse(self, text, terms=("Star Port",)):
+        return gl.parse_llm_suggestions(text, list(terms))
+
+    def test_numbered_dict_of_objects(self):
+        out = self._parse('{"1": {"en": "Star Port", "pt": "Porto Estelar"}}')
+        self.assertEqual(out, {"Star Port": "Porto Estelar"})
+
+    def test_translations_object_nested(self):
+        out = self._parse('{"translations": {"Star Port": "Porto Estelar"}}')
+        self.assertEqual(out, {"Star Port": "Porto Estelar"})
+
+    def test_pt_with_numbering_and_quotes_is_cleaned(self):
+        out = self._parse('{"translations": [{"en": "Star Port", "pt": "1. \\"Porto Estelar\\""}]}')
+        self.assertEqual(out, {"Star Port": "Porto Estelar"})
+
+    def test_non_string_pt_is_rejected(self):
+        out = self._parse('{"translations": [{"en": "Star Port", "pt": 7}]}')
+        self.assertEqual(out, {})
+
+    def test_list_shape_still_works(self):
+        out = self._parse('[{"en": "Star Port", "pt": "Porto Estelar"}]')
+        self.assertEqual(out, {"Star Port": "Porto Estelar"})
+
+    def test_prompt_asks_for_object_not_array(self):
+        system, user = gl.build_llm_prompt(["Star Port"])
+        self.assertIn('"translations"', system)
+        self.assertIn("JSON object", system)
+        self.assertNotIn("JSON array", system)
+
+
+class TestMergeTermsIndexed(TempDirCase):
+    def test_merge_dedupes_case_insensitive_and_preserves_existing(self):
+        data = {"metadata": {}, "terms": [entry("Plasma Gun", "Arma de Plasma")]}
+        added, skipped = gl.merge_terms(
+            data, [entry("plasma gun", "ARMA"), entry("Nova", "Nova PT")])
+        self.assertEqual((added, skipped), (1, 1))
+        self.assertEqual(len(data["terms"]), 2)
+        self.assertEqual(data["terms"][0]["term_translated"], "Arma de Plasma")
 
 
 if __name__ == "__main__":

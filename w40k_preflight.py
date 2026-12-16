@@ -167,11 +167,10 @@ def _all_terms_pattern(glossary_path: Path, batch: int = 400):
     if not terms:
         return None, 0
     terms.sort(key=len, reverse=True)
-    parts = []
-    for i in range(0, len(terms), batch):
-        escaped = [re.escape(t) for t in terms[i:i + batch]]
-        parts.append(r"\b(?:" + "|".join(escaped) + r")\b")
-    return re.compile("|".join(parts), re.IGNORECASE), len(terms)
+    # (?<!\w)…(?!\w) em vez de \b — mesma regra do motor (SmartGlossary):
+    # termos que terminam em ')'/'!'/"'" nunca casavam e a cobertura dava 0.
+    escaped = [re.escape(t) for t in terms]
+    return re.compile(r"(?<!\w)(?:" + "|".join(escaped) + r")(?!\w)", re.IGNORECASE), len(terms)
 
 
 _CANDIDATE_RE = re.compile(

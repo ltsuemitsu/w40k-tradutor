@@ -952,7 +952,7 @@ class _TermEditDialog(QDialog):
         self.preserve_cb.setChecked(bool((entry or {}).get("preserve", True)))
         grid.addWidget(self.preserve_cb, row, 0, 1, 2)
         self.inline_cb = QCheckBox("Inline (travar o termo dentro da frase)")
-        self.inline_cb.setChecked(bool((entry or {}).get("inline", False)))
+        self.inline_cb.setChecked(bool((entry or {}).get("inline", True)))
         grid.addWidget(self.inline_cb, row, 2)
         row += 1
         grid.addWidget(QLabel("Contexto:"), row, 0)
@@ -1384,7 +1384,7 @@ class GlossaryDialog(QDialog):
             self.cand_table.setItem(
                 r, 6, self._check_item(bool(row.get("preserve", True))))
             self.cand_table.setItem(
-                r, 7, self._check_item(bool(row.get("inline", False))))
+                r, 7, self._check_item(bool(row.get("inline", True))))
 
     def _sync_candidate_rows(self):
         """Tabela → self._candidate_rows (checkboxes e células editáveis)."""
@@ -2244,23 +2244,39 @@ class DashboardPage(QWidget):
                 track_lines.append(f"{label} · pendente")
         self.card_tracks[1].setText("\n".join(track_lines))
 
-        # AUDITORIA
-        audit = project.state.get("last_audit")
-        if audit:
+        # AUDITORIA — por trilha (o gate de release é por trilha)
+        audits = project.state.get("audits")
+        audits = audits if isinstance(audits, dict) else {}
+        legacy = project.state.get("last_audit")
+        lines = []
+        if not audits and legacy:
+            # projeto anterior à auditoria por trilha: um slot só, sem trilha
+            audit = legacy
+            failed, suspect = audit.get("failed", 0), audit.get("suspect", 0)
+            mark = "⚠" if (failed or suspect) else "✓"
+            lines.append(f"(trilha não registrada): {mark} {failed} falhas · "
+                         f"{suspect} suspeitas · em "
+                         f"{_fmt_audit_date(audit.get('date', ''))} — rode a "
+                         f"auditoria em cada trilha")
+        for track, label in ((wp.TRACK_PRESERVED, "Preservada"),
+                             (wp.TRACK_FULL, "Completa")):
+            if project.track_path(track) is None:
+                continue
+            audit = audits.get(track)
+            if not audit:
+                lines.append(f"{label}: nunca auditada")
+                continue
             failed = audit.get("failed", 0)
             suspect = audit.get("suspect", 0)
             identical = audit.get("identical", 0)
             when = _fmt_audit_date(audit.get("date", ""))
             if failed or suspect:
-                self.card_audit[1].setText(
-                    f"⚠ {failed} falhas · {suspect} suspeitas · "
-                    f"{identical} idênticas\nem {when}")
+                lines.append(f"{label}: ⚠ {failed} falhas · {suspect} suspeitas "
+                             f"· {identical} idênticas · em {when}")
             else:
-                extra = (f" ({identical} idênticas legítimas)"
-                         if identical else "")
-                self.card_audit[1].setText(f"✓ limpa em {when}{extra}")
-        else:
-            self.card_audit[1].setText("Nunca executada.")
+                extra = f" ({identical} idênticas legítimas)" if identical else ""
+                lines.append(f"{label}: ✓ limpa em {when}{extra}")
+        self.card_audit[1].setText("\n".join(lines) or "Nunca executada.")
 
         # GLOSSÁRIO (glossary.json na raiz do repo)
         self.card_glossary[1].setText(self._glossary_summary(project))
@@ -3345,6 +3361,10 @@ class AuditDialog(QDialog):
             self.filter_combo.addItem(au.CATEGORY_NAMES_PT[cat], cat)
         self.filter_combo.currentIndexChanged.connect(self._fill_table)
         filter_row.addWidget(self.filter_combo)
+        self.show_legit = QCheckBox("Mostrar idênticas legítimas (nomes próprios)")
+        self.show_legit.setChecked(False)
+        self.show_legit.toggled.connect(self._fill_table)
+        filter_row.addWidget(self.show_legit)
         btn_all = QPushButton("Selecionar visíveis")
         btn_all.clicked.connect(lambda: self._set_visible_check(True))
         btn_none = QPushButton("Limpar seleção")
@@ -3441,9 +3461,11 @@ class AuditDialog(QDialog):
         self.btn_audit.setEnabled(True)
         self.btn_audit.setText("🔍 Rodar auditoria novamente")
         c = report["counts"]
+        legit = c.get("identical_legit", 0)
         self.counts_label.setText(
             f"{report['total']:,} strings analisadas · "
-            f"{c['failed']} falhas · {c['identical']} idênticas · "
+            f"{c['failed']} falhas · {c['identical']} idênticas"
+            f" ({legit} legítimas, ocultas) · "
             f"{c['suspect']} suspeitas".replace(",", ".") +
             "\nDuplo-clique numa linha para editar manualmente (com backup).")
         self._fill_table()
@@ -3458,8 +3480,10 @@ class AuditDialog(QDialog):
         if self.report is None:
             return
         current_filter = self.filter_combo.currentData()
+        show_legit = self.show_legit.isChecked()
         rows = [r for r in self.report["rows"]
-                if current_filter is None or r["category"] == current_filter]
+                if (current_filter is None or r["category"] == current_filter)
+                and (show_legit or not r.get("legit"))]
         self.table.setRowCount(0)
         for row_data in rows:
             row = self.table.rowCount()
@@ -3904,8 +3928,9 @@ class ReleaseDialog(QDialog):
         output = self.project.track_path(track)
         mtimes = ([output.stat().st_mtime]
                   if output is not None and output.is_file() else [])
+        # GATE por trilha (auditar a Preservada não "limpa" a Completa)
         return au.release_gate_decision(
-            self.project.state.get("last_audit"), mtimes)
+            au.audit_entry_for(self.project, track), mtimes)
 
     def _refresh_diff_hint(self) -> None:
         track = self._selected_track()
@@ -4238,6 +4263,10 @@ class PatchDayDialog(QDialog):
             self.counts_grid.addWidget(value, i // 3, (i % 3) * 2 + 1)
             self.cat_labels[key] = value
         layout.addLayout(self.counts_grid)
+        self.accounting_label = QLabel("")
+        self.accounting_label.setWordWrap(True)
+        self.accounting_label.setObjectName("cardBody")
+        layout.addWidget(self.accounting_label)
 
         details = QGroupBox("Detalhes do diff (antigo × novo lado a lado)")
         details.setCheckable(True)
@@ -4331,6 +4360,18 @@ class PatchDayDialog(QDialog):
             value = (p["unchanged"] if key == "unchanged"
                      else len(p[key]))
             lbl.setText(f"{value:,}".replace(",", "."))
+        errors = p.get("accounting_errors") or []
+        if errors:
+            self.accounting_label.setStyleSheet("color: var(--danger, #c0392b);")
+            self.accounting_label.setText(
+                "⚠ Contabilidade do diff NÃO fecha — não execute antes de "
+                "investigar:\n• " + "\n• ".join(errors))
+        else:
+            self.accounting_label.setStyleSheet("")
+            self.accounting_label.setText(
+                "✓ Contabilidade verificada: todo UUID dos dois dumps está em "
+                "exatamente uma categoria e as intactas são idênticas ao "
+                "caractere.")
 
         cat_names = {
             "new": "🆕 nova", "modified": "📝 modificada",
@@ -4364,7 +4405,8 @@ class PatchDayDialog(QDialog):
             f"🗑️ Limpar strings removidas/esvaziadas dos masters "
             f"({removed_n} strings)")
         self._recalc_cost()
-        self.btn_execute.setEnabled(True)
+        # Só libera Executar se a contabilidade do diff fechar (Lote 3)
+        self.btn_execute.setEnabled(not (p.get("accounting_errors") or []))
 
     def _on_preview_error(self, message: str) -> None:
         self._worker = None

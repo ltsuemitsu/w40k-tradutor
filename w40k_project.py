@@ -519,6 +519,7 @@ class Project:
             dest = source  # já está no lugar: registra sem copiar
         else:
             dest = self.root / "input" / source.name
+            self._backup_existing(dest, "input")
             self._copy_into(source, dest)
         strings = count_strings(dest)
         # Substituição: o sha do input anterior vira "conhecido" — dumps
@@ -676,34 +677,36 @@ class Project:
             raise ProjectError(
                 "Versão inválida — use apenas números e pontos "
                 "(ex.: 1.6.1.514).")
-        plan: List[tuple[Path, str]] = []
+        plan: List[tuple[Path, str, str]] = []
         for track, stem in ((TRACK_PRESERVED, "ptBR_preserved"),
                             (TRACK_FULL, "ptBR_full")):
             current = self.track_path(track)
             if current is not None and current.is_file():
-                plan.append((current, f"{stem}_{version}.json"))
+                plan.append((current, f"{stem}_{version}.json", track))
         if include_input:
             current_in = self.input_path()
             if current_in is not None and current_in.is_file():
-                plan.append((current_in, f"enGB_{version}.json"))
+                plan.append((current_in, f"enGB_{version}.json", "input"))
 
         renamed: List[tuple[str, str]] = []
-        for src, new_name in plan:
+        for src, new_name, role in plan:
             if src.name == new_name:
                 continue
             dest = src.with_name(new_name)
             try:
+                # Alvo existente é substituído: guarda uma cópia em backups/.
+                self._backup_existing(dest, "pre-rename")
                 os.replace(src, dest)
             except OSError as exc:
                 raise ProjectError(
                     f"Não foi possível renomear {src.name}: {exc}")
             rel = str(dest.relative_to(self.root)).replace("\\", "/")
-            if src.parent.name == "output":
-                track = (TRACK_PRESERVED if "preserved" in src.name
-                         else TRACK_FULL)
-                self.state["tracks"][track]["file"] = rel
-            else:
+            # O papel vem do registro (não do nome do arquivo): o usuário
+            # pode ter chamado o master de qualquer coisa.
+            if role == "input":
                 self.state["input"]["file"] = rel
+            else:
+                self.state["tracks"][role]["file"] = rel
             renamed.append((src.name, new_name))
         if renamed:
             self.save()
@@ -742,6 +745,28 @@ class Project:
                 f"Falha ao copiar {source.name}: {exc}"
             )
 
+    def _backup_existing(self, dest: Path | str, tag: str = ""
+                        ) -> Optional[Path]:
+        """Antes de sobrescrever um arquivo do projeto, copia a versão atual
+        para backups/<data-hora>_<tag>_<nome> (decisão do PO: nunca perder
+        um master/input por engano). Retorna o caminho da cópia ou None."""
+        dest = Path(dest)
+        if not dest.is_file():
+            return None
+        bdir = self.root / "backups"
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        name = f"{stamp}_{tag}_{dest.name}" if tag else f"{stamp}_{dest.name}"
+        target = bdir / name
+        if target.exists():
+            target = bdir / f"{stamp}-{datetime.now().microsecond}_{dest.name}"
+        try:
+            bdir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dest, target)
+        except OSError as exc:
+            raise ProjectError(
+                f"Falha ao guardar backup de {dest.name}: {exc}")
+        return target
+
     def adopt_files(self, roles: Dict[str, Path | str]) -> Dict[str, Any]:
         """Registra arquivos adotados e faz backfill do estado.
 
@@ -772,6 +797,7 @@ class Project:
             else:
                 dest = self.root / subdir / source.name
             try:
+                self._backup_existing(dest, role)
                 self._copy_into(source, dest)
                 strings = count_strings(dest)
                 digest = sha256_of_file(dest)
