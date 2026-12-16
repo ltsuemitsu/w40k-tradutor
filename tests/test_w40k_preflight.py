@@ -347,7 +347,7 @@ class TestCredentials(TempDirCase):
         self.assertEqual(pf.provider_key_name("Alibaba Token Plan"),
                          "api_key_alibaba")
         self.assertIn("DASHSCOPE_API_KEY", pf.ENV_KEY_VARS)
-        env = pf.subprocess_env("qwen-plus", "qk")
+        env = pf.subprocess_env("plan-deepseek-v4.1-flash", "qk")
         self.assertEqual(env["DASHSCOPE_API_KEY"], "qk")
         self.assertEqual(env["DEEPSEEK_BASE_URL"],
                          "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1")

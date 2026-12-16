@@ -999,14 +999,17 @@ def fullize_file(input_path: str, output_path: str, glossary_path: str) -> int:
 # ─── ENGINE DE TRADUÇÃO ───
 
 class TranslationEngine:
-    def __init__(self, model="deepseek-chat", temperature=0.15, api_key: Optional[str] = None, base_url: Optional[str] = None):
+    def __init__(self, model="deepseek-chat", temperature=0.15, api_key: Optional[str] = None, base_url: Optional[str] = None, extra_body: Optional[dict] = None):
         self.model = model
         self.temperature = temperature
         self.api_key = api_key or os.getenv("DEEPSEEK_API_KEY")
         self.base_url = base_url or os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
-        # Qwen (modo compatível da Alibaba) pensa por padrão e cobra os tokens
-        # de raciocínio; para tradução em lote o raciocínio só custa — desliga.
-        self._extra_body = {"enable_thinking": False} if "aliyuncs.com" in self.base_url else None
+        # Perfis "plan-*" trazem o extra_body; sem ele, só a Alibaba (modo compatível,
+        # onde o Qwen pensa por padrão e cobra os tokens de raciocínio) o recebe.
+        if extra_body is not None:
+            self._extra_body = extra_body
+        else:
+            self._extra_body = {"enable_thinking": False} if "aliyuncs.com" in self.base_url else None
         self._client = None
         self._ensure_client()
 
@@ -1268,9 +1271,9 @@ def split_batch(batch, max_tok=MAX_TOKENS_PER_BATCH):
 
 _thread_local = threading.local()
 
-def get_engine(model, temp):
+def get_engine(model, temp, extra_body=None):
     if not hasattr(_thread_local, 'engine') or _thread_local.engine is None:
-        _thread_local.engine = TranslationEngine(model=model, temperature=temp)
+        _thread_local.engine = TranslationEngine(model=model, temperature=temp, extra_body=extra_body)
     return _thread_local.engine
 
 def process_batch(batch: List[Tuple[str,dict]], system_prompt: str, model: str, temp: float, dry_run: bool):
@@ -1400,6 +1403,9 @@ def main():
 
     if _HAVE_PROFILES and not args.no_profile:
         rid, _p = resolve_profile(args.model)
+        # Perfil "plan-*" traz o id real da API em "model"; os demais usam a própria chave.
+        args.api_model = _p.get("model") or args.model
+        args.extra_body = _p.get("extra_body")
         # Auto-bump só quando -w não foi passado (None) ou a GUI mandou
         # "auto" (<=0). Um -w explícito é respeitado literalmente — é assim
         # que os overrides de workers das Configurações chegam ao engine.
@@ -1419,6 +1425,8 @@ def main():
             f"Only the user batch JSON changes → provider cached-input."
         )
     else:
+        args.api_model = args.model
+        args.extra_body = None
         if args.save_every > 0:
             profile_save_every = args.save_every
         logger.info("Model profiles disabled or missing — using CLI defaults.")
@@ -1432,7 +1440,7 @@ def main():
     # save_every is already normalized above (<=0 → model profile / 1).
 
     logger.info(
-        f"Config: model={args.model} | mode={args.mode} | batch={args.batch_size} | "
+        f"Config: model={args.api_model} | profile={args.model} | mode={args.mode} | batch={args.batch_size} | "
         f"workers={args.workers} | temp={args.temperature} | save_every={profile_save_every} | dry_run={args.dry_run}"
     )
 
@@ -1727,7 +1735,7 @@ def main():
         and (not args.dry_run or args.auto_glossary)
     )
     if enable_extraction:
-        extraction_engine = get_engine(args.model, args.temperature)
+        extraction_engine = get_engine(args.api_model, args.temperature, args.extra_body)
         if extraction_engine and extraction_engine._ensure_client():
             mode_label = "(dry-run glossary population)" if args.dry_run else "(during translation)"
             logger.info(f"Auto-extracao habilitada {mode_label}: a cada {args.extract_every} batches o LLM sugere novos termos para o glossario.")
@@ -1738,7 +1746,7 @@ def main():
     with tqdm(total=len(pending), desc="Traduzindo", unit="item", ncols=80) as pbar:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
             futures = {
-                ex.submit(process_batch, b, system_prompt, args.model, args.temperature, args.dry_run): (i+1, b)
+                ex.submit(process_batch, b, system_prompt, args.api_model, args.temperature, args.dry_run): (i+1, b)
                 for i,b in enumerate(batches)
             }
 
