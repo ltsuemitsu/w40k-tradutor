@@ -909,6 +909,186 @@ def repair_tech_compounds(project: wp.Project, track: str,
             "examples": examples, "counts": counts}
 
 
+# ── Lote A (PO 2026-12-16): masters alinhados às decisões de glossário ──
+# Características/perícias em PT nas duas trilhas; Warrant of Trade em EN na
+# Preservada e "Mandato de Comércio" (forma dominante da Completa) na Completa;
+# perícia Awareness → "Alerta" (sem colidir com a característica Percepção);
+# Medicae e Tech-Use padronizados. Nunca toca {...}; idempotente.
+_WARRANT_PT_RE = re.compile(
+    r"(?<![\wÀ-ÿ])(?:(do|da|dos|das|no|na|nos|nas|ao|aos|à|às|pelo|pela|pelos|pelas|um|uma|o|a|os|as)\s+)?"
+    r"(?:Carta|Alvará|Mandado|Mandato) de Comércio\b", re.IGNORECASE)
+_ART_PERCEPCAO_RE = re.compile(
+    r"(?<![\wÀ-ÿ])(do|da|dos|das|no|na|nos|nas|ao|aos|à|às|pelo|pela|pelos|pelas|um|uma|o|a|os|as)\s+Percepção\b", re.IGNORECASE)
+_SIMPLE_RULES: Tuple[Tuple[str, str], ...] = (
+    ("Médicae", "Medicae"),
+    ("Uso de Tecnologia", "Uso Tecnológico"),
+)
+# Características/perícias em PT nas duas trilhas (Lote A, PO 2026-12-16).
+_STAT_PT: Dict[str, str] = {
+    "Weapon Skill": "Habilidade com Armas", "Ballistic Skill": "Habilidade Balística",
+    "Strength": "Força", "Toughness": "Resistência", "Agility": "Agilidade",
+    "Intelligence": "Inteligência", "Perception": "Percepção", "Willpower": "Força de Vontade",
+    "Fellowship": "Aptidão Social", "Dodge": "Esquiva", "Persuasion": "Persuasão",
+    "Logic": "Lógica", "Coercion": "Coerção", "Commerce": "Comércio", "Medicae": "Medicae",
+    "Tech-Use": "Uso Tecnológico", "Awareness": "Alerta",
+}
+_TRAINING_PREFIX_PT: Dict[str, str] = {
+    "Characteristic Training": "Treinamento de Característica",
+    "Skill Training": "Treinamento de Perícia",
+    "Base Skill Training": "Treinamento de Perícia Básica",
+    "Advanced Skill Training": "Treinamento de Perícia Avançada",
+}
+_LABEL_RE = re.compile(r"^(Characteristic Training|Base Skill Training|Advanced Skill Training|Skill Training):\s*(.+?)\s*$")
+_TERM_WORD_RE = re.compile(r"(?<!\w)(Perception|Awareness)(?!\w)", re.IGNORECASE)
+_PT_TERM_RE = re.compile(r"(?<![\wÀ-ÿ])(Percepção|Awareness)(?![\wÀ-ÿ])", re.IGNORECASE)
+
+
+def _fix_awareness_positional(en: str, pt: str) -> str:
+    """Strings com Awareness E Perception no EN: mapeia por ordem de ocorrência
+    (fora de tags). Só mexe se a contagem de termos bater nos dois lados."""
+    en_seq = [m.group(1).lower() for m in _TERM_WORD_RE.finditer(_strip_tags(en))]
+    pt_seq = [m.group(1).lower() for m in _PT_TERM_RE.finditer(_strip_tags(pt))]
+    if len(en_seq) != len(pt_seq) or not en_seq:
+        return pt
+    out = []
+    idx = 0
+    pos = 0
+    for m in _TAG_BODY_RE.finditer(pt):
+        out.append(_replace_seq(pt[pos:m.start()], en_seq, idx))
+        idx += len(_PT_TERM_RE.findall(pt[pos:m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_replace_seq(pt[pos:], en_seq, idx))
+    return "".join(out)
+
+
+def _replace_seq(seg: str, en_seq: List[str], start: int) -> str:
+    pieces = []
+    last = 0
+    i = start
+    for m in _PT_TERM_RE.finditer(seg):
+        pieces.append(seg[last:m.start()])
+        want = "Alerta" if en_seq[i] == "awareness" else "Percepção"
+        if m.group(1).lower() == "percepção" and want == "Alerta":
+            # artigo feminino antes → masculino ('a Percepção' → 'o Alerta')
+            pre = pieces[-1] if pieces else ""
+            am = _ART_PERCEPCAO_RE.search(pre + "Percepção")
+            if am and pre.endswith(am.group(1) + " "):
+                pieces[-1] = pre[: -len(am.group(1)) - 1] + _regender_article(am.group(1), "m").strip() + " "
+        pieces.append(want)
+        last = m.end()
+        i += 1
+    pieces.append(seg[last:])
+    return "".join(pieces)
+
+
+def _has_word(text: str, word: str) -> bool:
+    return re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", text or "",
+                     re.IGNORECASE) is not None
+
+
+def _sub_outside_tags(text: str, fn) -> str:
+    """Aplica ``fn`` só nos segmentos fora de ``{...}`` (corpo de tag é intocado)."""
+    out = []
+    pos = 0
+    for m in _TAG_BODY_RE.finditer(text):
+        out.append(fn(text[pos:m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(fn(text[pos:]))
+    return "".join(out)
+
+
+def repair_game_terms(project: wp.Project, track: str,
+                      dry_run: bool = False) -> Dict[str, Any]:
+    """Reparos determinísticos do Lote A (ver tabela acima). ``dry_run`` só conta.
+    Strings com Awareness E Perception no EN ficam de fora (ambíguas) e são
+    devolvidas em ``skipped_mixed`` para revisão. Nunca toca ``{...}``."""
+    output = project.track_path(track)
+    if output is None or not output.is_file():
+        raise wp.ProjectError(f"Nenhum master registrado para a trilha {track}.")
+    src = wp.load_localization(project.input_path())["strings"]
+    data = wp.load_localization(output)
+    preserved = track == wp.TRACK_PRESERVED
+    changed = 0
+    counts: Dict[str, int] = {}
+    examples: List[Tuple[str, str, str]] = []
+    skipped_mixed: List[str] = []
+    for uuid, entry in data["strings"].items():
+        if not isinstance(entry, dict) or entry.get("_skipped"):
+            continue
+        en_entry = src.get(uuid)
+        en = en_entry.get("Text") or "" if isinstance(en_entry, dict) else ""
+        old = entry.get("Text") or ""
+        new = old
+        bump = lambda k: counts.__setitem__(k, counts.get(k, 0) + 1)  # noqa: E731
+        # rótulos "Characteristic Training: X" / nome puro de característica ou perícia → PT
+        lm = _LABEL_RE.match(en.strip()) if len(en) < 80 else None
+        label = None
+        if lm and lm.group(2) in _STAT_PT:
+            label = f"{_TRAINING_PREFIX_PT[lm.group(1)]}: {_STAT_PT[lm.group(2)]}"
+        elif len(en) < 40 and en.strip() in _STAT_PT:
+            label = _STAT_PT[en.strip()]
+        if label is not None:
+            if entry.get("_preserved") and entry.get("_preserve_kind") == "exact":
+                new = label
+                bump("label")
+                if not dry_run:
+                    entry.pop("_preserved", None)
+                    entry.pop("_preserve_kind", None)
+            elif entry.get("_preserved"):
+                continue
+            else:
+                new = label
+                bump("label")
+        if entry.get("_preserved") and label is None:
+            continue
+        if _has_word(en, "Warrant of Trade") and _WARRANT_PT_RE.search(_strip_tags(new)):
+            target = "Warrant of Trade" if preserved else "Mandato de Comércio"
+            new = _sub_outside_tags(new, lambda s, t=target: _WARRANT_PT_RE.sub(
+                lambda m, t=t: (f"{_regender_article(m.group(1), 'm').strip()} {t}" if m.group(1) else t), s))
+            bump("warrant_en" if preserved else "warrant_mandato")
+        if preserved:
+            if _has_word(en, "Weapon Skill") and _has_word(_strip_tags(new), "Weapon Skill"):
+                new = _sub_outside_tags(new, lambda s: re.sub(r"\bWeapon Skill\b", "Habilidade com Armas", s, flags=re.IGNORECASE)); bump("weapon_skill")
+            if _has_word(en, "Ballistic Skill") and _has_word(_strip_tags(new), "Ballistic Skill"):
+                new = _sub_outside_tags(new, lambda s: re.sub(r"\bBallistic Skill\b", "Habilidade Balística", s, flags=re.IGNORECASE)); bump("ballistic_skill")
+        if _has_word(en, "Awareness"):
+            if _has_word(en, "Perception"):
+                fixed = _fix_awareness_positional(en, new)
+                if fixed != new:
+                    new = fixed; bump("awareness_mista")
+                elif _has_word(_strip_tags(new), "Percepção"):
+                    skipped_mixed.append(uuid)  # contagens não batem: revisar à mão
+            else:
+                def _alerta(s: str) -> str:
+                    s = _ART_PERCEPCAO_RE.sub(lambda m: f"{_regender_article(m.group(1), 'm').strip()} Alerta", s)
+                    s = re.sub(r"\bPercepção\b", "Alerta", s)
+                    return re.sub(r"\bAwareness\b", "Alerta", s)
+                before = new
+                new = _sub_outside_tags(new, _alerta)
+                if new != before:
+                    bump("awareness")
+        for a, b in _SIMPLE_RULES:
+            if a in _strip_tags(new):
+                new = _sub_outside_tags(new, lambda s, a=a, b=b: s.replace(a, b)); bump(a)
+        if new == old:
+            continue
+        if _TAG_BODY_RE.findall(new) != _TAG_BODY_RE.findall(old):
+            raise RuntimeError(f"Reparo de termos do jogo mexeu em tag na string {uuid}")
+        changed += 1
+        if len(examples) < 8:
+            examples.append((uuid, old[:110], new[:110]))
+        if not dry_run:
+            entry["Text"] = new
+    backup = None
+    if changed and not dry_run:
+        backup = project._backup_existing(output, "game_terms")
+        _atomic_write_json(data, output)
+    return {"changed": changed, "backup": backup, "dry_run": dry_run,
+            "examples": examples, "counts": counts, "skipped_mixed": skipped_mixed}
+
+
 _BULLET_START_RE = re.compile(r"(?:[\\/][nN]|[:\[\-]|\{[^{}]*\})\s*$")
 
 

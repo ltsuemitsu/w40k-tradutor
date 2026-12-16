@@ -328,6 +328,55 @@ class TestAuditCategories(TempDirCase):
         self.assertEqual(json.loads(master.read_text(encoding="utf-8"))["strings"]["u-1"]["Text"], "O Tech-Brother sorri.")
         self.assertEqual(au.repair_tech_compounds(self.project, wp.TRACK_PRESERVED)["changed"], 0)
 
+    def test_repair_game_terms(self):
+        """Lote A (PO 2026-12-16): WS/BS em PT na Preservada; Warrant of Trade em
+        EN na Preservada e 'Mandato de Comércio' na Completa; Awareness → Alerta
+        (artigo regenerado, tag {uip|Awareness|…} intocada); Medicae/Tech-Use."""
+        en = dict(EN_TEXTS, **{
+            "a1": "Your Weapon Skill and Ballistic Skill increase. {uip|Awareness|x}",
+            "a2": "The Warrant of Trade of the Carta de Comércio holder.",
+            "a3": "Awareness checks vs Perception checks.",
+            "a4": "Base Skill: Tech-Use and Medicae Signal.",
+        })
+        make_loc(self.project.root / "input" / "enGB.json", en)
+        make_loc(self.project.output_path(wp.TRACK_PRESERVED), dict(PT_ENTRIES, **{
+            "a1": "Sua Weapon Skill e Ballistic Skill aumentam. {uip|Awareness|x} Testes de Percepção.",
+            "a2": "O Warrant of Trade da Carta de Comércio.",
+            "a3": "Testes de Percepção contra Percepção.",
+            "a4": "Perícia Básica: Uso de Tecnologia e Sinal Médicae.",
+        }))
+        res = au.repair_game_terms(self.project, wp.TRACK_PRESERVED)
+        self.assertEqual(res["changed"], 4)
+        m = json.loads(self.project.output_path(wp.TRACK_PRESERVED).read_text(encoding="utf-8"))["strings"]
+        self.assertEqual(m["a1"]["Text"], "Sua Habilidade com Armas e Habilidade Balística aumentam. {uip|Awareness|x} Testes de Alerta.")
+        self.assertEqual(m["a2"]["Text"], "O Warrant of Trade do Warrant of Trade.")
+        self.assertEqual(m["a3"]["Text"], "Testes de Alerta contra Percepção.")  # posicional: 1ª ocorrência é Awareness
+        self.assertEqual(res["skipped_mixed"], [])
+        self.assertEqual(m["a4"]["Text"], "Perícia Básica: Uso Tecnológico e Sinal Medicae.")
+        # rótulo exato preservado (EN) vira PT nas duas trilhas e perde a marca _preserved
+        en["a5"] = "Characteristic Training: Weapon Skill"
+        make_loc(self.project.root / "input" / "enGB.json", en)
+        m["a5"] = {"Text": "Characteristic Training: Weapon Skill", "_preserved": True, "_preserve_kind": "exact"}
+        make_loc(self.project.output_path(wp.TRACK_PRESERVED), m)
+        self.assertEqual(au.repair_game_terms(self.project, wp.TRACK_PRESERVED)["counts"], {"label": 1})
+        m = json.loads(self.project.output_path(wp.TRACK_PRESERVED).read_text(encoding="utf-8"))["strings"]
+        self.assertEqual(m["a5"]["Text"], "Treinamento de Característica: Habilidade com Armas")
+        self.assertNotIn("_preserved", m["a5"])
+        make_loc(self.project.output_path(wp.TRACK_FULL), {"a5": "Treinamento de Característica: Perícia com Armas"})
+        au.repair_game_terms(self.project, wp.TRACK_FULL)
+        self.assertEqual(json.loads(self.project.output_path(wp.TRACK_FULL).read_text(encoding="utf-8"))["strings"]["a5"]["Text"],
+                         "Treinamento de Característica: Habilidade com Armas")
+        self.assertEqual(au.repair_game_terms(self.project, wp.TRACK_PRESERVED)["changed"], 0)
+        make_loc(self.project.output_path(wp.TRACK_FULL), {
+            "a2": "O Alvará de Comércio da Carta de Comércio.",
+            "a1": "Testes de Percepção. {uip|Awareness|x}",
+        })
+        res = au.repair_game_terms(self.project, wp.TRACK_FULL)
+        self.assertEqual(res["changed"], 2)
+        m = json.loads(self.project.output_path(wp.TRACK_FULL).read_text(encoding="utf-8"))["strings"]
+        self.assertEqual(m["a2"]["Text"], "O Mandato de Comércio do Mandato de Comércio.")
+        self.assertEqual(m["a1"]["Text"], "Testes de Alerta. {uip|Awareness|x}")
+
     def test_audit_flags_cap_article_in_full(self):
         """Completa: 'de O Império' no meio da frase é Suspeita
         (artigo_maiusculo); início de frase, quebra \n e rótulo 'X:' não."""

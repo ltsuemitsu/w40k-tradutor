@@ -1270,8 +1270,12 @@ def split_batch(batch, max_tok=MAX_TOKENS_PER_BATCH):
 # ─── PROCESSAMENTO DE BATCH ───
 
 _thread_local = threading.local()
+_DEFAULT_EXTRA_BODY: Optional[dict] = None  # perfil "plan-*": enable_thinking=false (main)
+
 
 def get_engine(model, temp, extra_body=None):
+    if extra_body is None:
+        extra_body = _DEFAULT_EXTRA_BODY
     if not hasattr(_thread_local, 'engine') or _thread_local.engine is None:
         _thread_local.engine = TranslationEngine(model=model, temperature=temp, extra_body=extra_body)
     return _thread_local.engine
@@ -1430,6 +1434,22 @@ def main():
         if args.save_every > 0:
             profile_save_every = args.save_every
         logger.info("Model profiles disabled or missing — using CLI defaults.")
+    global _DEFAULT_EXTRA_BODY
+    _DEFAULT_EXTRA_BODY = args.extra_body
+    # CLI sem GUI: mesma injeção de env que a GUI faz (chave do provedor do
+    # perfil no cofre/ambiente → DEEPSEEK_API_KEY; URL do perfil → DEEPSEEK_BASE_URL).
+    try:
+        import w40k_preflight as _pf
+        if not os.environ.get("DEEPSEEK_BASE_URL"):
+            os.environ["DEEPSEEK_BASE_URL"] = _pf.subprocess_env(args.model, "").get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+        if not os.environ.get("DEEPSEEK_API_KEY"):
+            _prov = str(_p.get("provider") or "") if (_HAVE_PROFILES and not args.no_profile) else ""
+            _key, _orig = _pf.resolve_api_key(_prov) if _prov else ("", "")
+            if _key:
+                os.environ["DEEPSEEK_API_KEY"] = _key
+                logger.info(f"Chave: encontrada ({_orig}) para o provedor {_prov}.")
+    except Exception as _exc:  # sem w40k_preflight (engine isolado): mantém o env como está
+        logger.debug(f"resolve de chave/URL do perfil pulado: {_exc}")
 
     # Guard: CLI values <= 0 mean "auto" (GUI spins default to 0). Never let them
     # reach ThreadPoolExecutor(max_workers=0) or the batch-size math.
