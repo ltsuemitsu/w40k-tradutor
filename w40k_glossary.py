@@ -116,8 +116,29 @@ def save_project_glossary(project: wp.Project, data: Dict[str, Any]
 # Termos: validação, CRUD, filtro
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _as_bool(value: Any, default: bool) -> bool:
+    """Coerção estrita: só bools e as strings 'true'/'false' (JSON editado à mão
+    com "preserve": "false" virava True com bool())."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in ("true", "yes", "1", "sim"):
+            return True
+        if v in ("false", "no", "0", "não", "nao"):
+            return False
+    return default
+
+
 def normalize_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
-    """Completa defaults e mantém só os campos do schema."""
+    """Completa defaults e mantém só os campos do schema.
+
+    inline default = True (travar o termo dentro de frases), igual ao default
+    do motor — termos novos da GUI/auto-build/wiki passam a ser travados como
+    os 2.634 termos base que não têm a chave. False fica só para polissêmos
+    marcados explicitamente."""
     en = str(entry.get("term_english") or "").strip()
     pt = str(entry.get("term_translated") or "").strip() or en
     confidence = str(entry.get("confidence") or "medium").strip().lower()
@@ -132,8 +153,8 @@ def normalize_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         "term_translated": pt,
         "category": str(entry.get("category") or DEFAULT_CATEGORY).strip()
                     or DEFAULT_CATEGORY,
-        "preserve": bool(entry.get("preserve", True)),
-        "inline": bool(entry.get("inline", False)),
+        "preserve": _as_bool(entry.get("preserve"), True),
+        "inline": _as_bool(entry.get("inline"), True),
         "source": str(entry.get("source") or SOURCE_MANUAL),
         "context": str(entry.get("context") or ""),
         "confidence": confidence,
@@ -355,7 +376,7 @@ def scan_project_candidates(project: wp.Project, glossary_path: Path,
             "pt": "",
             "category": guess_category(term, gdata["terms"]),
             "preserve": default_preserve(term),
-            "inline": False,
+            "inline": True,   # travar dentro de frases (default do motor)
             "approved": True,
             "source": SOURCE_AUTO_BUILD,
         })
@@ -367,13 +388,19 @@ def merge_terms(data: Dict[str, Any], entries: List[Dict[str, Any]]
     """Mescla entradas no glossário. Dedupe por term_english
     case-insensitive. Retorna (adicionados, pulados)."""
     terms = data.setdefault("terms", [])
+    # índice único (era O(N²) com find_term por entrada)
+    index = {
+        str(t.get("term_english") or "").strip().lower(): i
+        for i, t in enumerate(terms)
+    }
     added = skipped = 0
     for entry in entries:
         en = str(entry.get("term_english") or "").strip()
-        if not en or find_term(terms, en) >= 0:
+        if not en or en.lower() in index:
             skipped += 1
             continue
         terms.append(normalize_entry(entry))
+        index[en.lower()] = len(terms) - 1
         added += 1
     if added:
         _touch_metadata(data)
@@ -398,8 +425,8 @@ def entries_from_candidate_rows(rows: List[Dict[str, Any]]
             "term_english": en,
             "term_translated": pt or en,
             "category": str(row.get("category") or DEFAULT_CATEGORY),
-            "preserve": bool(row.get("preserve", True)),
-            "inline": bool(row.get("inline", False)),
+            "preserve": _as_bool(row.get("preserve"), True),
+            "inline": _as_bool(row.get("inline"), True),
             "source": row.get("source") or SOURCE_AUTO_BUILD,
             "context": str(row.get("context") or "")[:200],
             "confidence": "low" if from_llm else "medium",
@@ -415,21 +442,25 @@ def entries_from_candidate_rows(rows: List[Dict[str, Any]]
 def build_llm_prompt(terms: List[str]) -> Tuple[str, str]:
     """(system, user) para traduzir os termos EN → PT-BR em lote.
 
-    Formato pedido: JSON array [{"en": "...", "pt": "..."}] — o parser
-    tolera desvios (numeração, fences, dict em vez de lista).
+    Formato pedido: {"translations": [{"en": "...", "pt": "..."}]} — é um
+    OBJETO porque a chamada usa response_format=json_object (pedir array
+    com json_object é a causa mais comum de resposta vazia). O parser
+    tolera desvios (lista pura, chaves numeradas, fences, dict {en: pt}).
     """
     system = (
         "You are a translator for Warhammer 40,000: Rogue Trader (Owlcat "
         "CRPG). Translate each English game term into natural Brazilian "
         "Portuguese, keeping the tone of the setting. Proper nouns that "
         "the community usually keeps in English may stay in English. "
-        "Return ONLY a JSON array of objects with exactly the keys "
-        '"en" and "pt", one per input term, same order. No explanations.'
+        "Return ONLY a JSON object of the form "
+        '{"translations": [{"en": "...", "pt": "..."}, ...]} with one item '
+        "per input term, same order, no numbering, no quotes inside the "
+        "values, no explanations."
     )
     numbered = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(terms))
     user = (
-        "Translate these terms to PT-BR and answer with the JSON array "
-        "([{\"en\": \"...\", \"pt\": \"...\"}]):\n\n" + numbered
+        "Translate these terms to PT-BR and answer with the JSON object "
+        '{"translations": [{"en": "...", "pt": "..."}]}:\n\n' + numbered
     )
     return system, user
 
@@ -446,33 +477,52 @@ def parse_llm_suggestions(content: str, expected_terms: List[str]
     text = text.removesuffix("```").strip()
 
     def _clean_key(k: str) -> str:
-        k = re.sub(r"^\s*\d+[\.\)\-:]\s*", "", str(k))  # "1. Term" → "Term"
+        k = re.sub(r"^\s*\d+[.\)\-:]\s*", "", str(k))  # "1. Term" → "Term"
         return k.strip().strip('"').strip()
+
+    def _clean_pt(pt: Any) -> str:
+        """PT vem como texto: tira numeração/aspas que o LLM às vezes põe
+        ('1. Porto Estelar', '\"Porto Estelar\"'). Não-texto → ''."""
+        if not isinstance(pt, str):
+            return ""
+        s = re.sub(r"^\s*\d+[.\)\-:]\s*", "", pt.strip())
+        return s.strip().strip('"').strip()
+
+    def _collect_pairs(container: Any) -> None:
+        """Acumula pares en→pt de lista de objetos, dict {en: pt} ou dict
+        numerado {"1": {en, pt}} (formato comum quando response_format força
+        json_object e o prompt pede array)."""
+        if isinstance(container, list):
+            for item in container:
+                if isinstance(item, dict):
+                    en = item.get("en") or item.get("term_english") or ""
+                    pt = _clean_pt(item.get("pt") or item.get("term_translated"))
+                    if en and pt:
+                        pairs[_clean_key(en)] = pt
+                elif isinstance(item, str) and "—" in item:
+                    en, pt = item.split("—", 1)
+                    pairs[_clean_key(en)] = _clean_pt(pt)
+        elif isinstance(container, dict):
+            for k, v in container.items():
+                if isinstance(v, dict):
+                    if any(x in v for x in ("en", "term_english", "pt", "term_translated")):
+                        en = v.get("en") or v.get("term_english") or ""
+                        pt = _clean_pt(v.get("pt") or v.get("term_translated"))
+                        if en and pt:
+                            pairs[_clean_key(en)] = pt
+                    else:
+                        _collect_pairs(v)   # {"translations": {en: pt}} / aninhado
+                elif isinstance(v, str):
+                    pt = _clean_pt(v)
+                    if _clean_key(k) and pt:
+                        pairs[_clean_key(k)] = pt
+                elif isinstance(v, list):
+                    _collect_pairs(v)
 
     pairs: Dict[str, str] = {}
     try:
         parsed = json.loads(text)
-        if isinstance(parsed, dict):
-            # {"Term": "Trad"} ou {"translations": [...]}
-            for v in parsed.values():
-                if isinstance(v, list):
-                    parsed = v
-                    break
-            else:
-                for k, v in parsed.items():
-                    if isinstance(v, str):
-                        pairs[_clean_key(k)] = v.strip()
-                parsed = None
-        if isinstance(parsed, list):
-            for item in parsed:
-                if isinstance(item, dict):
-                    en = item.get("en") or item.get("term_english") or ""
-                    pt = item.get("pt") or item.get("term_translated") or ""
-                    if en and pt:
-                        pairs[_clean_key(en)] = str(pt).strip()
-                elif isinstance(item, str) and "—" in item:
-                    en, pt = item.split("—", 1)
-                    pairs[_clean_key(en)] = pt.strip()
+        _collect_pairs(parsed)
     except ValueError:
         # Fallback linha a linha: "Term = Trad" | "Term — Trad" | "1. Term: Trad"
         for line in text.splitlines():
@@ -549,7 +599,7 @@ def wiki_seed_entries(only_cats: Optional[List[str]] = None
                 "term_translated": str(name),
                 "category": category,
                 "preserve": True,
-                "inline": False,
+                "inline": True,
                 "source": SOURCE_WIKI_SEED,
                 "context": f"WH40K Wiki — {category}",
                 "confidence": "high",
@@ -600,7 +650,10 @@ def wiki_fetch_live(term: str, opener: Optional[Callable] = None
     w = wiki_api({"action": "query", "prop": "revisions",
                   "rvprop": "content", "rvslots": "main",
                   "titles": title, "redirects": "1"})
-    page = next(iter(w.get("query", {}).get("pages", {}).values()))
+    pages = w.get("query", {}).get("pages", {})
+    if not pages:
+        raise ValueError(f"Página “{title}” sem conteúdo na wiki.")
+    page = next(iter(pages.values()))
     if "missing" in page or "revisions" not in page:
         raise ValueError(f"Página “{title}” sem conteúdo na wiki.")
     resolved = page.get("title", title)
@@ -627,7 +680,7 @@ def wiki_fetch_live(term: str, opener: Optional[Callable] = None
         "term_translated": resolved,
         "category": category,
         "preserve": True,
-        "inline": False,
+        "inline": True,
         "source": SOURCE_WIKI_LIVE,
         "context": context,
         "confidence": "medium",

@@ -952,7 +952,7 @@ class _TermEditDialog(QDialog):
         self.preserve_cb.setChecked(bool((entry or {}).get("preserve", True)))
         grid.addWidget(self.preserve_cb, row, 0, 1, 2)
         self.inline_cb = QCheckBox("Inline (travar o termo dentro da frase)")
-        self.inline_cb.setChecked(bool((entry or {}).get("inline", False)))
+        self.inline_cb.setChecked(bool((entry or {}).get("inline", True)))
         grid.addWidget(self.inline_cb, row, 2)
         row += 1
         grid.addWidget(QLabel("Contexto:"), row, 0)
@@ -1384,7 +1384,7 @@ class GlossaryDialog(QDialog):
             self.cand_table.setItem(
                 r, 6, self._check_item(bool(row.get("preserve", True))))
             self.cand_table.setItem(
-                r, 7, self._check_item(bool(row.get("inline", False))))
+                r, 7, self._check_item(bool(row.get("inline", True))))
 
     def _sync_candidate_rows(self):
         """Tabela → self._candidate_rows (checkboxes e células editáveis)."""
@@ -1437,15 +1437,38 @@ class GlossaryDialog(QDialog):
 
         model = st.default_model()
         provider = pf.provider_for_model(model)
-        key, _source = pf.resolve_api_key(provider, "")
+        # Glossário não tem campo de chave na tela — usa default_model + cofre.
+        # Se o default for DeepSeek mas só existir chave Zhipu/ZAI salva, faz
+        # fallback para qualquer provedor com chave (e alinha modelo/URL).
+        key, _source, key_provider = pf.resolve_any_api_key(provider, "")
         if not key:
             QMessageBox.warning(
                 self, "Sugerir via LLM",
-                "Nenhuma chave de API disponível — configure em "
-                "⚙ Configurações.")
+                "Nenhuma chave de API disponível.\n\n"
+                "• Em ⚙ Configurações → Provedores, cole a chave do Zhipu/ZAI\n"
+                "  (ou DeepSeek) e marque salvar no cofre do Windows; ou\n"
+                "• Defina ZHIPU_API_KEY / DEEPSEEK_API_KEY no ambiente; e\n"
+                "• Em Configurações → Modelos, defina o modelo padrão como um\n"
+                "  GLM (se for usar ZAI), para o app apontar ao provedor certo.")
             return
+        # Se a chave veio de outro provedor, use o modelo default daquele
+        # provedor (senão mandaríamos chave Zhipu para URL DeepSeek).
+        if key_provider and provider and key_provider != provider:
+            alt = st.probe_model_for_provider(key_provider)
+            if alt:
+                model = alt
+            provider = key_provider
         _rid, prof = st.resolve_effective_profile(model)
         base_url = str(prof.get("url") or "")
+        if not base_url and provider:
+            # effective provider URL from settings / code defaults
+            try:
+                urls = st.effective_providers()
+                base_url = str(urls.get(provider) or "")
+            except Exception:
+                base_url = ""
+        if not base_url and provider == "Zhipu GLM":
+            base_url = "https://open.bigmodel.cn/api/paas/v4"
 
         answer = QMessageBox.question(
             self, "Sugerir via LLM",
@@ -2221,23 +2244,39 @@ class DashboardPage(QWidget):
                 track_lines.append(f"{label} · pendente")
         self.card_tracks[1].setText("\n".join(track_lines))
 
-        # AUDITORIA
-        audit = project.state.get("last_audit")
-        if audit:
+        # AUDITORIA — por trilha (o gate de release é por trilha)
+        audits = project.state.get("audits")
+        audits = audits if isinstance(audits, dict) else {}
+        legacy = project.state.get("last_audit")
+        lines = []
+        if not audits and legacy:
+            # projeto anterior à auditoria por trilha: um slot só, sem trilha
+            audit = legacy
+            failed, suspect = audit.get("failed", 0), audit.get("suspect", 0)
+            mark = "⚠" if (failed or suspect) else "✓"
+            lines.append(f"(trilha não registrada): {mark} {failed} falhas · "
+                         f"{suspect} suspeitas · em "
+                         f"{_fmt_audit_date(audit.get('date', ''))} — rode a "
+                         f"auditoria em cada trilha")
+        for track, label in ((wp.TRACK_PRESERVED, "Preservada"),
+                             (wp.TRACK_FULL, "Completa")):
+            if project.track_path(track) is None:
+                continue
+            audit = audits.get(track)
+            if not audit:
+                lines.append(f"{label}: nunca auditada")
+                continue
             failed = audit.get("failed", 0)
             suspect = audit.get("suspect", 0)
             identical = audit.get("identical", 0)
             when = _fmt_audit_date(audit.get("date", ""))
             if failed or suspect:
-                self.card_audit[1].setText(
-                    f"⚠ {failed} falhas · {suspect} suspeitas · "
-                    f"{identical} idênticas\nem {when}")
+                lines.append(f"{label}: ⚠ {failed} falhas · {suspect} suspeitas "
+                             f"· {identical} idênticas · em {when}")
             else:
-                extra = (f" ({identical} idênticas legítimas)"
-                         if identical else "")
-                self.card_audit[1].setText(f"✓ limpa em {when}{extra}")
-        else:
-            self.card_audit[1].setText("Nunca executada.")
+                extra = f" ({identical} idênticas legítimas)" if identical else ""
+                lines.append(f"{label}: ✓ limpa em {when}{extra}")
+        self.card_audit[1].setText("\n".join(lines) or "Nunca executada.")
 
         # GLOSSÁRIO (glossary.json na raiz do repo)
         self.card_glossary[1].setText(self._glossary_summary(project))
@@ -2856,6 +2895,78 @@ class TranslationWizard(QDialog):
             f"tradutor.py --mode preserve --resume --model {model}\n"
             f"entrada: {self.project.input_path()}\n"
             f"saída:   {output}")
+        self._refresh_resume_ui()
+
+    def _resume_state(self) -> Dict[str, Any]:
+        """Estado de retomada da Preservada (ou vazio se ainda não há input)."""
+        inp = self.project.input_path()
+        if inp is None or not inp.is_file():
+            return {"has_output": False, "complete": False, "pending": 0,
+                    "pct": 0.0, "done": 0, "nonempty": 0, "failed": 0,
+                    "missing": 0}
+        out = self.project.track_path(wp.TRACK_PRESERVED)
+        if out is None:
+            out = self.project.track_target(wp.TRACK_PRESERVED)
+        try:
+            return pf.summarize_resume_state(inp, out)
+        except Exception:
+            return {"has_output": False, "complete": False, "pending": 0,
+                    "pct": 0.0, "done": 0, "nonempty": 0, "failed": 0,
+                    "missing": 0}
+
+    def _refresh_resume_ui(self) -> None:
+        """Mostra Continuar se já existe master incompleto; sincroniza status."""
+        if self._proc is not None:
+            return
+        stt = self._resume_state()
+        incomplete = bool(stt.get("has_output") and not stt.get("complete")
+                          and int(stt.get("pending") or 0) > 0)
+        complete = bool(stt.get("complete"))
+
+        # Se o project.json diz "done" mas ainda faltam strings, corrige.
+        track = self.project.track_status(wp.TRACK_PRESERVED)
+        if incomplete and track.get("status") == wp.TRACK_STATUS_DONE:
+            try:
+                self.project.update_track(
+                    wp.TRACK_PRESERVED, wp.TRACK_STATUS_PENDING,
+                    translated=int(stt.get("done") or 0))
+            except Exception:
+                pass
+
+        if incomplete:
+            pct = stt.get("pct", 0)
+            pending = int(stt.get("pending") or 0)
+            failed = int(stt.get("failed") or 0)
+            missing = int(stt.get("missing") or 0)
+            self.btn_start.setVisible(False)
+            self.btn_continue.setVisible(True)
+            self.btn_continue.setText(
+                f"⏵ Continuar de onde parou ({pct:.0f}% · falta {pending:,})"
+                .replace(",", "."))
+            self.progress.setRange(0, max(1, int(stt.get("nonempty") or 1)))
+            self.progress.setValue(int(stt.get("done") or 0))
+            self.cnt_done.setText(
+                f"prontas: {int(stt.get('done') or 0):,}".replace(",", "."))
+            self.cnt_fail.setText(
+                f"falhas: {failed:,} · ausentes: {missing:,}"
+                .replace(",", "."))
+            self.cnt_eta.setText("retoma com --resume (não recomeça do zero)")
+            self.cmd_preview.setText(
+                self.cmd_preview.text()
+                + f"\n\n⏸ Progresso salvo: {pct:.1f}% "
+                f"({int(stt.get('done') or 0):,}/"
+                f"{int(stt.get('nonempty') or 0):,}). "
+                f"Faltam {pending:,} "
+                f"({missing:,} ainda sem PT + {failed:,} com falha). "
+                "Clique Continuar — o motor usa --resume e só manda o resto."
+                .replace(",", "."))
+        else:
+            self.btn_continue.setVisible(False)
+            self.btn_start.setVisible(True)
+            if complete:
+                self.btn_start.setText("▶ Rodar de novo (resume / reprocessar falhas)")
+            else:
+                self.btn_start.setText("▶ Iniciar tradução")
 
     def _build_command(self) -> tuple[list[str], dict[str, str]]:
         model = self._current_model()
@@ -3020,10 +3131,40 @@ class TranslationWizard(QDialog):
             summary = pf.summarize_output(output)
             # Registra o caminho exato do master (convenção versionada §2).
             self.project.set_track_file(wp.TRACK_PRESERVED, output)
-            self.project.update_track(
-                wp.TRACK_PRESERVED, wp.TRACK_STATUS_DONE,
-                translated=summary["translated"],
-                skipped_free=summary["skipped_free"])
+            # Só marca DONE se EN×PT estiver completo (sem missing/failed).
+            # Parar o app no meio ou falhas parciais não podem parecer
+            # "concluído" no dashboard — senão some o Continuar.
+            inp = self.project.input_path()
+            resume = (pf.summarize_resume_state(inp, output)
+                      if inp is not None else {"complete": True, "pending": 0,
+                                               "pct": 100.0, "failed": 0,
+                                               "missing": 0, "done": 0})
+            if resume.get("complete"):
+                self.project.update_track(
+                    wp.TRACK_PRESERVED, wp.TRACK_STATUS_DONE,
+                    translated=summary["translated"],
+                    skipped_free=summary["skipped_free"])
+            else:
+                self.project.update_track(
+                    wp.TRACK_PRESERVED, wp.TRACK_STATUS_PENDING,
+                    translated=int(resume.get("done") or summary["translated"]),
+                    skipped_free=summary["skipped_free"])
+                self.btn_start.setVisible(False)
+                self.btn_continue.setVisible(True)
+                self._refresh_resume_ui()
+                QMessageBox.information(
+                    self, "Progresso salvo — ainda não terminou",
+                    f"A trilha Preservada está em "
+                    f"{resume.get('pct', 0):.1f}% "
+                    f"({int(resume.get('done') or 0):,} prontas).\n"
+                    f"Ainda faltam {int(resume.get('pending') or 0):,} "
+                    f"strings "
+                    f"({int(resume.get('missing') or 0):,} ausentes + "
+                    f"{int(resume.get('failed') or 0):,} falhas).\n\n"
+                    "Use “Continuar de onde parou” — o motor retoma com "
+                    "--resume e não refaz o que já está pronto."
+                    .replace(",", "."))
+                return
         except (wp.ProjectError, wp.LocalizationFormatError) as exc:
             QMessageBox.warning(
                 self, "Tradução concluída, mas…",
@@ -3220,6 +3361,10 @@ class AuditDialog(QDialog):
             self.filter_combo.addItem(au.CATEGORY_NAMES_PT[cat], cat)
         self.filter_combo.currentIndexChanged.connect(self._fill_table)
         filter_row.addWidget(self.filter_combo)
+        self.show_legit = QCheckBox("Mostrar idênticas legítimas (nomes próprios)")
+        self.show_legit.setChecked(False)
+        self.show_legit.toggled.connect(self._fill_table)
+        filter_row.addWidget(self.show_legit)
         btn_all = QPushButton("Selecionar visíveis")
         btn_all.clicked.connect(lambda: self._set_visible_check(True))
         btn_none = QPushButton("Limpar seleção")
@@ -3316,9 +3461,11 @@ class AuditDialog(QDialog):
         self.btn_audit.setEnabled(True)
         self.btn_audit.setText("🔍 Rodar auditoria novamente")
         c = report["counts"]
+        legit = c.get("identical_legit", 0)
         self.counts_label.setText(
             f"{report['total']:,} strings analisadas · "
-            f"{c['failed']} falhas · {c['identical']} idênticas · "
+            f"{c['failed']} falhas · {c['identical']} idênticas"
+            f" ({legit} legítimas, ocultas) · "
             f"{c['suspect']} suspeitas".replace(",", ".") +
             "\nDuplo-clique numa linha para editar manualmente (com backup).")
         self._fill_table()
@@ -3333,8 +3480,10 @@ class AuditDialog(QDialog):
         if self.report is None:
             return
         current_filter = self.filter_combo.currentData()
+        show_legit = self.show_legit.isChecked()
         rows = [r for r in self.report["rows"]
-                if current_filter is None or r["category"] == current_filter]
+                if (current_filter is None or r["category"] == current_filter)
+                and (show_legit or not r.get("legit"))]
         self.table.setRowCount(0)
         for row_data in rows:
             row = self.table.rowCount()
@@ -3779,8 +3928,9 @@ class ReleaseDialog(QDialog):
         output = self.project.track_path(track)
         mtimes = ([output.stat().st_mtime]
                   if output is not None and output.is_file() else [])
+        # GATE por trilha (auditar a Preservada não "limpa" a Completa)
         return au.release_gate_decision(
-            self.project.state.get("last_audit"), mtimes)
+            au.audit_entry_for(self.project, track), mtimes)
 
     def _refresh_diff_hint(self) -> None:
         track = self._selected_track()
@@ -4113,6 +4263,10 @@ class PatchDayDialog(QDialog):
             self.counts_grid.addWidget(value, i // 3, (i % 3) * 2 + 1)
             self.cat_labels[key] = value
         layout.addLayout(self.counts_grid)
+        self.accounting_label = QLabel("")
+        self.accounting_label.setWordWrap(True)
+        self.accounting_label.setObjectName("cardBody")
+        layout.addWidget(self.accounting_label)
 
         details = QGroupBox("Detalhes do diff (antigo × novo lado a lado)")
         details.setCheckable(True)
@@ -4206,6 +4360,18 @@ class PatchDayDialog(QDialog):
             value = (p["unchanged"] if key == "unchanged"
                      else len(p[key]))
             lbl.setText(f"{value:,}".replace(",", "."))
+        errors = p.get("accounting_errors") or []
+        if errors:
+            self.accounting_label.setStyleSheet("color: var(--danger, #c0392b);")
+            self.accounting_label.setText(
+                "⚠ Contabilidade do diff NÃO fecha — não execute antes de "
+                "investigar:\n• " + "\n• ".join(errors))
+        else:
+            self.accounting_label.setStyleSheet("")
+            self.accounting_label.setText(
+                "✓ Contabilidade verificada: todo UUID dos dois dumps está em "
+                "exatamente uma categoria e as intactas são idênticas ao "
+                "caractere.")
 
         cat_names = {
             "new": "🆕 nova", "modified": "📝 modificada",
@@ -4239,7 +4405,8 @@ class PatchDayDialog(QDialog):
             f"🗑️ Limpar strings removidas/esvaziadas dos masters "
             f"({removed_n} strings)")
         self._recalc_cost()
-        self.btn_execute.setEnabled(True)
+        # Só libera Executar se a contabilidade do diff fechar (Lote 3)
+        self.btn_execute.setEnabled(not (p.get("accounting_errors") or []))
 
     def _on_preview_error(self, message: str) -> None:
         self._worker = None

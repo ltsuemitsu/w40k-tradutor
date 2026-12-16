@@ -4,8 +4,10 @@ Lógica da jornada ② (auditoria) e do gate da jornada ③ (§4.2/§4.3):
 
   - audit_output: classifica o output em Falhas / Idênticas / Suspeitas
     reusando scripts/audit_translation.py (import direto) + varredura
-    extra de placeholders vazados ($TERM4$, §TAGn§, [[W40KTn]], {mf|...})
-  - run_audit: grava o relatório em audit/ e atualiza project.json.last_audit
+    extra de placeholders vazados ($TERM4$, §TAGn§, [[W40KTn]], [[W40KGn]],
+    tag de gênero com lado EN ou malformada, PT vazio, termo travado perdido)
+  - run_audit: grava o relatório em audit/ e atualiza project.json
+    (state.audits[trilha] por trilha + last_audit = mais recente)
   - write_retry_uuids / build_retry_args: export de UUIDs e comando do
     engine (--retranslate-map) para retraduzir só os selecionados
   - mark_for_retry / merge_with_backup: backup em backups/ + escrita
@@ -23,6 +25,7 @@ from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import w40k_preflight as _pf
 import w40k_project as wp
 import w40k_settings as _settings
 
@@ -48,12 +51,71 @@ def _profile_run_flags(model: str) -> List[str]:
     return ["-w", str(workers), "--save-every", str(save_every)]
 
 # Placeholders/artefatos que NUNCA deveriam aparecer no PT final.
+# (Tags {mf|a|b} NÃO entram aqui: a tag localizada {mf|soldado|soldada} é o
+# resultado correto — ela era 2.748 das 2.757 "suspeitas" do RT Preserved.
+# O que é flaggado é tag de gênero com lado em INGLÊS ou malformada, abaixo.)
 _LEAK_RES = [
     re.compile(r"§TAG\d+§"),
+    re.compile(r"§TERM\d+§"),
     re.compile(r"\$TERM\d+\$"),
+    re.compile(r"\$TAG\d+\$"),
     re.compile(r"\[\[W40KT\d+\]\]"),
-    re.compile(r"\{mf\|[^}]*\}"),
+    re.compile(r"\[\[W40KG\d+\]\]"),
 ]
+_MF_ANY_RE = re.compile(r"\{(?:rt_)?mf\|[^{}]*\}?", re.IGNORECASE)
+_MF_FULL_RE = re.compile(r"^\{(?:rt_)?mf\|([^{}|]*)\|([^{}|]*)\}$",
+                        re.IGNORECASE)  # lados podem ser vazios
+_MF_TAG_RE = re.compile(r"\{(?:rt_)?mf\|[^{}]*\}", re.IGNORECASE)  # só completas
+_MF_EN_PAIRS: Optional[set] = None
+
+
+def _mf_en_pairs() -> set:
+    """Pares (a, b) em inglês que o motor sabe localizar — se a tag final ainda
+    tem um desses, o LLM entregou a tag sem traduzir (ou o par não está na
+    tabela do motor)."""
+    global _MF_EN_PAIRS
+    if _MF_EN_PAIRS is None:
+        pairs = set()
+        try:
+            import tradutor  # noqa: WPS433 — lazy: só a auditoria precisa
+            for a, b in tradutor._MF_PAIR_MAP:
+                pairs.add((str(a).lower(), str(b).lower()))
+        except Exception:
+            pairs = set()
+        _MF_EN_PAIRS = pairs
+    return _MF_EN_PAIRS
+
+
+def gender_tag_issues(pt: str) -> List[str]:
+    """Problemas com tags de gênero no PT final."""
+    issues: List[str] = []
+    for m in _MF_ANY_RE.finditer(pt):
+        tok = m.group(0)
+        full = _MF_FULL_RE.match(tok)
+        if full is None:
+            issues.append("gender_tag_quebrada")
+            continue
+        pair = (full.group(1).strip().lower(), full.group(2).strip().lower())
+        if pair in _mf_en_pairs():
+            issues.append("gender_tag_en")
+    return sorted(set(issues))
+
+
+def _identical_is_legit(en: str) -> bool:
+    """EN == PT é legítimo quando não há o que traduzir: sem letras, só
+    markup/números, siglas, ou nome próprio (≤ 3 palavras, todas com inicial
+    maiúscula — 'Rogue Trader', 'Koronus Expanse', 'Aeldari')."""
+    s = re.sub(r"<[^>]*>|\{[^}]*\}", " ", en).strip()
+    if not re.search(r"[A-Za-zÀ-ÿ]", s):
+        return True
+    if len(s) <= 3:
+        return True
+    words = re.findall(r"[A-Za-zÀ-ÿ']+", s)
+    if not words:
+        return True
+    if len(words) <= 3 and all(w[0].isupper() for w in words):
+        return True
+    return False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -80,12 +142,49 @@ def _load_audit_script():
 # Auditoria
 # ─────────────────────────────────────────────────────────────────────────────
 
-def audit_output(output_path: Path, input_path: Path) -> Dict[str, Any]:
+_PRESERVE_CACHE: Dict[tuple, Any] = {}
+
+
+def _preserve_pattern(glossary_path: Optional[Path]):
+    """Regex dos termos COM preserve do glossário do projeto (mesma regra do
+    motor). Na trilha Preservada esses termos ficam em EN por decisão de
+    projeto — não podem contar como 'meio traduzido'."""
+    if glossary_path is None or not Path(glossary_path).is_file():
+        return None
+    key = (str(glossary_path), Path(glossary_path).stat().st_mtime_ns)  # cache por conteúdo
+    if key not in _PRESERVE_CACHE:
+        try:
+            import tradutor  # noqa: WPS433 — lazy
+            sg = tradutor.SmartGlossary(str(glossary_path), preserve_mode="preserve")
+            _PRESERVE_CACHE[key] = sg._combined_pattern
+        except Exception:
+            _PRESERVE_CACHE[key] = None
+    return _PRESERVE_CACHE[key]
+
+
+def _english_hits_outside_terms(module, pt: str, preserve_pattern) -> List[str]:
+    hits = [h.group(0) for h in module._EN_INDICATORS.finditer(pt.lower())]
+    if not hits or preserve_pattern is None:
+        return hits
+    inside = set()
+    for m in preserve_pattern.finditer(pt):
+        for w in re.findall(r"[a-z']+", m.group(0).lower()):
+            inside.add(w)
+    return [h for h in hits if h not in inside]
+
+
+def audit_output(output_path: Path, input_path: Path,
+                 glossary_path: Optional[Path] = None) -> Dict[str, Any]:
     """Audita um output contra o input EN.
 
-    Retorna {"rows": [{uuid, category, reason, en, pt}], "counts":
-    {failed, identical, suspect}, "total": N}. Levanta ProjectError
-    (PT-BR) quando os arquivos faltam ou o script de auditoria falha.
+    glossary_path (opcional): termos com preserve ficam em EN na trilha
+    Preservada por decisão de projeto — a heurística 'meio traduzido' do
+    script ignora palavras-inglês que estejam DENTRO de um desses termos
+    (1.914 dos 1.920 'suspeitos' do RT Preserved eram isso).
+
+    Retorna {"rows": [{uuid, category, reason, en, pt, legit}], "counts":
+    {failed, identical, identical_legit, suspect}, "total": N}. Levanta
+    ProjectError (PT-BR) quando os arquivos faltam ou o script falha.
     """
     output_path = Path(output_path)
     input_path = Path(input_path)
@@ -106,6 +205,7 @@ def audit_output(output_path: Path, input_path: Path) -> Dict[str, Any]:
         raise wp.ProjectError(
             "scripts/audit_translation.py não pôde ser carregado.")
     raw = module.audit_strings(pt_data, en_data)
+    preserve_pattern = _preserve_pattern(glossary_path)
 
     rows: List[Dict[str, Any]] = []
     flagged = set()
@@ -115,52 +215,94 @@ def audit_output(output_path: Path, input_path: Path) -> Dict[str, Any]:
         pt = (pt_strings.get(uuid) or {}).get("Text", "")
         return en, pt
 
+    def _add(uuid: str, category: str, reason: str) -> None:
+        en, pt = _texts(uuid)
+        rows.append({"uuid": uuid, "category": category, "reason": reason,
+                     "en": en, "pt": pt,
+                     "legit": category == "identical" and _identical_is_legit(en)})
+        flagged.add(uuid)
+
     # O script agrupa "identical_to_en" dentro de "failed" — separar aqui
     # nas três categorias do design (Falhas / Idênticas / Suspeitas).
     for item in raw.get("failed", []):
         uuid = item["uuid"]
-        en, pt = _texts(uuid)
-        if item.get("reason") == "identical_to_en":
-            category = "identical"
-        else:
-            category = "failed"
-        rows.append({"uuid": uuid, "category": category,
-                     "reason": item.get("reason", ""), "en": en, "pt": pt})
-        flagged.add(uuid)
+        _add(uuid, "identical" if item.get("reason") == "identical_to_en"
+             else "failed", item.get("reason", ""))
 
     for item in raw.get("suspect", []):
         uuid = item["uuid"]
         if uuid in flagged:
             continue
-        en, pt = _texts(uuid)
-        rows.append({"uuid": uuid, "category": "suspect",
-                     "reason": item.get("reason", ""), "en": en, "pt": pt})
-        flagged.add(uuid)
+        reason = item.get("reason", "")
+        if reason in ("half_translated", "looks_untranslated"):
+            # Termos com preserve ficam em EN na trilha Preservada por decisão
+            # de projeto: desconta as palavras-inglês que estão DENTRO deles.
+            _, pt = _texts(uuid)
+            remaining = _english_hits_outside_terms(module, pt, preserve_pattern)
+            need = 3 if reason == "looks_untranslated" else 2
+            if len(remaining) < need:
+                continue
+        _add(uuid, "suspect", reason)
 
-    # Varredura extra do design: placeholders/tags vazados no PT final.
+    # Varredura extra do design: placeholders/tags vazados no PT final,
+    # PT vazio sem _failed (falso negativo do script) e termo travado que o
+    # LLM descartou (_term_dropped, marcado pelo motor).
     for uuid, entry in pt_strings.items():
-        if uuid in flagged or not isinstance(entry, dict):
+        if not isinstance(entry, dict):
             continue
         if entry.get("_skipped") or entry.get("_preserved"):
             continue
         pt = (entry.get("Text") or "")
+        en, _ = _texts(uuid)
+        if entry.get("_term_dropped"):
+            # falha real: sobrepõe qualquer suspeita que o script já tenha posto
+            rows[:] = [r for r in rows if r["uuid"] != uuid]
+            flagged.discard(uuid)
+            _add(uuid, "failed", "termo_perdido")
+            continue
+        if uuid in flagged:
+            continue
         if not pt.strip():
+            if en.strip() and not entry.get("_failed"):
+                _add(uuid, "failed", "pt_vazio")
             continue
         leaks = [rx.pattern for rx in _LEAK_RES if rx.search(pt)]
         if leaks:
-            en, _ = _texts(uuid)
-            rows.append({"uuid": uuid, "category": "suspect",
-                         "reason": "placeholder_vazou", "en": en, "pt": pt})
-            flagged.add(uuid)
+            _add(uuid, "suspect", "placeholder_vazou")
+            continue
+        # Tag {mf|a|b} IGUAL à do EN = lados não traduzidos ('{mf||wo}' de
+        # 'lay{mf||wo}man' virou 'leigo{mf||wo}' → 'leigowo' no jogo).
+        en_tags = set(_MF_TAG_RE.findall(en))
+        if en_tags and any(tag in en_tags and re.search(r"[A-Za-z]", tag)
+                           for tag in _MF_TAG_RE.findall(pt)):
+            _add(uuid, "suspect", "gender_tag_en")
+            continue
+        for issue in gender_tag_issues(pt):
+            _add(uuid, "suspect", issue)
+            break
 
     counts = {cat: sum(1 for r in rows if r["category"] == cat)
               for cat in CATEGORIES}
+    counts["identical_legit"] = sum(
+        1 for r in rows if r["category"] == "identical" and r.get("legit"))
     return {"rows": rows, "counts": counts, "total": len(pt_strings)}
+
+
+def audit_entry_for(project: wp.Project, track: str) -> Optional[Dict[str, Any]]:
+    """Resultado da última auditoria DESTA trilha (state.audits[track]); cai
+    para o last_audit legado (sem trilha) quando só ele existe."""
+    audits = project.state.get("audits") or {}
+    if isinstance(audits, dict) and isinstance(audits.get(track), dict):
+        return audits[track]
+    legacy = project.state.get("last_audit")
+    return legacy if isinstance(legacy, dict) else None
 
 
 def run_audit(project: wp.Project, track: str) -> Dict[str, Any]:
     """Audita a trilha, grava audit/<data>_audit_<trilha>.json e atualiza
-    project.json.last_audit ({date, failed, identical, suspect})."""
+    project.json: state.audits[<trilha>] (o gate lê por trilha — antes havia
+    UM slot por projeto e auditar a Preservada apagava as falhas da Completa)
+    e state.last_audit (resumo da mais recente, compat)."""
     input_path = project.input_path()
     if input_path is None:
         raise wp.ProjectError("Nenhum input registrado no projeto.")
@@ -168,7 +310,8 @@ def run_audit(project: wp.Project, track: str) -> Dict[str, Any]:
     if output is None:
         raise wp.ProjectError(
             f"Nenhum master registrado para a trilha {track}.")
-    report = audit_output(output, input_path)
+    report = audit_output(output, input_path,
+                          _pf.resolve_glossary_path(project, repo_root=REPO_ROOT))
     report["track"] = track
     report["date"] = datetime.now().isoformat(timespec="milliseconds")
 
@@ -181,12 +324,20 @@ def run_audit(project: wp.Project, track: str) -> Dict[str, Any]:
     except OSError as exc:
         raise wp.ProjectError(f"Não foi possível gravar o relatório: {exc}")
 
-    project.state["last_audit"] = {
+    entry = {
+        "track": track,
         "date": report["date"],
         "failed": report["counts"]["failed"],
         "identical": report["counts"]["identical"],
+        "identical_legit": report["counts"].get("identical_legit", 0),
         "suspect": report["counts"]["suspect"],
     }
+    audits = project.state.get("audits")
+    if not isinstance(audits, dict):
+        audits = {}
+    audits[track] = entry
+    project.state["audits"] = audits
+    project.state["last_audit"] = entry
     project.save()
     report["report_path"] = report_path
     return report
@@ -379,18 +530,21 @@ def release_gate_decision(last_audit: Optional[Dict[str, Any]],
     failed = int(last_audit.get("failed") or 0)
     suspect = int(last_audit.get("suspect") or 0)
     identical = int(last_audit.get("identical") or 0)
-    if failed > 0 or suspect > 0:
+    legit = int(last_audit.get("identical_legit") or 0)
+    review = max(0, identical - legit)
+    if failed > 0 or suspect > 0 or review > 0:
         partes = []
         if failed:
             partes.append(f"{failed} falhas")
         if suspect:
             partes.append(f"{suspect} suspeitas")
-        if identical:
-            partes.append(f"{identical} idênticas (nomes próprios são "
-                          "legítimos)")
+        if review:
+            partes.append(f"{review} idênticas a revisar")
+        if legit:
+            partes.append(f"{legit} idênticas legítimas (nomes próprios)")
         return (GATE_WARN,
-                "A última auditoria encontrou " + " · ".join(partes) + ".")
-    if identical > 0:
+                "A última auditoria desta trilha encontrou " + " · ".join(partes) + ".")
+    if legit > 0:
         return (GATE_OK,
-                f"Auditoria limpa — {identical} idênticas (legítimas).")
+                f"Auditoria limpa — {legit} idênticas (legítimas).")
     return (GATE_OK, "Auditoria limpa ✓")

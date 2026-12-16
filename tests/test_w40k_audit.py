@@ -46,6 +46,12 @@ EN_TEXTS = {
     "u-leak": "The Plasma Gun deals {mf|his|her} damage.",
     "u-preserved": "Plasma Gun",
     "u-skip": "placeholder",
+    "u-mf-ok": "The {mf|soldier|soldier} fights.",
+    "u-name": "Koronus Expanse",
+    "u-empty": "This string lost its text.",
+    "u-drop": "Equip the Plasma Gun now.",
+    "u-mf-wo": "You are a mere lay{mf||wo}man.",
+    "u-mf-loc": "The god{mf||dess} watches you.",
 }
 
 PT_ENTRIES = {
@@ -56,10 +62,22 @@ PT_ENTRIES = {
     "u-ident": "You have acquired a new talent for your hero.",
     # PT com acento + ≥2 palavras EN comuns → Suspeita (meio-tradução).
     "u-suspect": "O capitão ordena that you defenda the ship.",
-    # Placeholder vazado → Suspeita (varredura extra do w40k_audit).
+    # Tag de gênero com lados em INGLÊS → Suspeita (gender_tag_en).
     "u-leak": "A Arma de Plasma causa {mf|his|her} dano.",
     "u-preserved": {"Text": "Plasma Gun", "_preserved": True},
     "u-skip": {"Text": "placeholder", "_skipped": "placeholder"},
+    # Tag de gênero CORRETAMENTE localizada → não é suspeita.
+    "u-mf-ok": "O {mf|soldado|soldada} luta.",
+    # Nome próprio legítimo (≤3 palavras, iniciais maiúsculas) → idêntica legítima.
+    "u-name": "Koronus Expanse",
+    # PT vazio sem _failed → falha (falso negativo do script).
+    "u-empty": {"Text": ""},
+    # Termo travado descartado pelo LLM → falha (marcado pelo motor).
+    "u-drop": {"Text": "Equip the now.", "_term_dropped": True},
+    # Tag {mf||wo} IDÊNTICA ao EN → lados não localizados ('leigowo' no jogo).
+    "u-mf-wo": "Você é apenas um leigo{mf||wo}.",
+    # Tag de sufixo corretamente localizada → não é suspeita.
+    "u-mf-loc": "O deus{mf||a} observa você.",
 }
 
 
@@ -77,36 +95,129 @@ class TempDirCase(unittest.TestCase):
 
 
 class TestAuditCategories(TempDirCase):
-    def test_three_categories(self):
-        report = au.audit_output(
+    def _report(self):
+        return au.audit_output(
             self.project.output_path(wp.TRACK_PRESERVED),
             self.project.root / "input" / "enGB.json")
+
+    def test_three_categories(self):
+        report = self._report()
         counts = report["counts"]
-        self.assertEqual(counts["failed"], 1)     # u-fail (_failed)
-        self.assertEqual(counts["identical"], 1)  # u-ident (EN == PT)
-        self.assertEqual(counts["suspect"], 2)    # u-suspect + u-leak
         cats = {r["uuid"]: r["category"] for r in report["rows"]}
+        # u-fail (_failed) + u-empty (PT vazio) + u-drop (termo perdido)
+        self.assertEqual(counts["failed"], 3, cats)
+        self.assertEqual(counts["identical"], 2)  # u-ident + u-name (legítima)
+        self.assertEqual(counts["identical_legit"], 1)
+        self.assertEqual(counts["suspect"], 3)    # u-suspect + u-leak + u-mf-wo
         self.assertEqual(cats["u-fail"], "failed")
         self.assertEqual(cats["u-ident"], "identical")
         self.assertEqual(cats["u-suspect"], "suspect")
         self.assertEqual(cats["u-leak"], "suspect")
-        self.assertEqual(cats["u-leak"] and
-                         report["rows"][[r["uuid"] for r in report["rows"]]
-                                        .index("u-leak")]["reason"],
-                         "placeholder_vazou")
+        self.assertEqual(cats["u-mf-wo"], "suspect")
+        reasons = {r["uuid"]: r["reason"] for r in report["rows"]}
+        self.assertEqual(reasons["u-leak"], "gender_tag_en")
+        self.assertEqual(reasons["u-mf-wo"], "gender_tag_en")
+        self.assertEqual(reasons["u-empty"], "pt_vazio")
+        self.assertEqual(reasons["u-drop"], "termo_perdido")
         # Linhas trazem EN × PT completos para a tabela.
         row = next(r for r in report["rows"] if r["uuid"] == "u-fail")
         self.assertEqual(row["en"], EN_TEXTS["u-fail"])
         self.assertEqual(row["pt"], PT_ENTRIES["u-fail"]["Text"])
 
     def test_preserved_and_skipped_ignored(self):
-        report = au.audit_output(
-            self.project.output_path(wp.TRACK_PRESERVED),
-            self.project.root / "input" / "enGB.json")
+        report = self._report()
         uuids = {r["uuid"] for r in report["rows"]}
         self.assertNotIn("u-preserved", uuids)
         self.assertNotIn("u-skip", uuids)
         self.assertNotIn("u-ok", uuids)
+        # Tag {mf|pt|pt} localizada NÃO é vazamento (era 2.748 falsos positivos no RT)
+        self.assertNotIn("u-mf-ok", uuids)
+        self.assertNotIn("u-mf-loc", uuids)   # sufixo {mf||a} localizado
+
+    def test_identical_legit_heuristic(self):
+        self.assertTrue(au._identical_is_legit("Koronus Expanse"))
+        self.assertTrue(au._identical_is_legit("ROGUE TRADER"))
+        self.assertTrue(au._identical_is_legit("<color=#fff>123</color>"))
+        self.assertTrue(au._identical_is_legit("AB"))
+        self.assertFalse(au._identical_is_legit("You have acquired a new talent."))
+        self.assertFalse(au._identical_is_legit("the Expanse"))
+
+    def test_gender_tag_issues(self):
+        self.assertEqual(au.gender_tag_issues("O {mf|soldado|soldada} luta."), [])
+        self.assertEqual(au.gender_tag_issues("O {mf|sua senhoria|sua senhoria} fala."), [])
+        self.assertEqual(au.gender_tag_issues("O {mf|his|her} fala."), ["gender_tag_en"])
+        self.assertEqual(au.gender_tag_issues("O {mf|soldado luta."), ["gender_tag_quebrada"])
+        self.assertEqual(au.gender_tag_issues("O {mf|a|b|c} luta."), ["gender_tag_quebrada"])
+
+    def test_leak_regexes_cover_engine_placeholders(self):
+        for tok in ("§TAG1§", "§TERM2§", "$TERM3$", "$TAG4$", "[[W40KT5]]", "[[W40KG6]]"):
+            self.assertTrue(any(rx.search(tok) for rx in au._LEAK_RES), tok)
+
+    def test_preserved_terms_do_not_count_as_half_translated(self):
+        """Trilha Preservada: palavras-inglês DENTRO de um termo com preserve
+        (ex.: 'Strike Against the Heretic') não contam como meio traduzido.
+        Artigo solto antes do termo ('the Aeldari') continua sendo suspeita —
+        é falha real do LLM (1.914 strings do RT Preserved)."""
+        gloss = self.tmp / "glossary.json"
+        gloss.write_text(json.dumps({"metadata": {}, "terms": [
+            {"term_english": "Strike Against the Heretic",
+             "term_translated": "Golpe Contra o Herege",
+             "category": "talent", "preserve": True}]}), encoding="utf-8")
+        make_loc(self.project.root / "input" / "en2.json", {
+            "a": "You can use Strike Against the Heretic once per round.",
+            "b": "You gain the item and the captain attacks you with the sword."})
+        out = make_loc(self.tmp / "out2.json", {
+            "a": "Você pode usar Strike Against the Heretic uma vez por rodada.",
+            "b": "Você receives the item e the captain attacks with the sword."})
+        r = au.audit_output(out, self.project.root / "input" / "en2.json", gloss)
+        reasons = {row["uuid"]: row["reason"] for row in r["rows"]}
+        self.assertNotIn("a", reasons)          # EN só dentro de termos preservados
+        self.assertEqual(reasons.get("b"), "half_translated")  # EN solto = suspeita
+        # sem o glossário, a heurística do script manda (a também é suspeita)
+        r2 = au.audit_output(out, self.project.root / "input" / "en2.json")
+        self.assertIn("a", {row["uuid"] for row in r2["rows"]})
+
+    def test_per_track_audit_and_gate(self):
+        """BUG FIX: havia UM slot de auditoria por projeto; auditar a
+        Preservada depois da Completa fazia a Completa com falha passar no gate."""
+        make_loc(self.project.output_path(wp.TRACK_FULL),
+                 {k: ("Texto limpo em português aqui." if k == "u-fail" else v)
+                  for k, v in PT_ENTRIES.items() if k not in ("u-empty", "u-drop", "u-name")})
+        au.run_audit(self.project, wp.TRACK_FULL)
+        au.run_audit(self.project, wp.TRACK_PRESERVED)   # sobrescreve o slot antigo
+        pres = au.audit_entry_for(self.project, wp.TRACK_PRESERVED)
+        full = au.audit_entry_for(self.project, wp.TRACK_FULL)
+        self.assertIsNotNone(pres)
+        self.assertIsNotNone(full)
+        assert pres is not None and full is not None
+        self.assertEqual(pres["failed"], 3)
+        self.assertEqual(full["failed"], 0)
+        full_mtime = self.project.output_path(wp.TRACK_FULL).stat().st_mtime
+        decision, _ = au.release_gate_decision(full, [full_mtime])
+        self.assertEqual(decision, au.GATE_WARN)   # 1 idêntica a revisar (u-ident)
+        pres_mtime = self.project.output_path(wp.TRACK_PRESERVED).stat().st_mtime
+        decision, _ = au.release_gate_decision(pres, [pres_mtime])
+        self.assertEqual(decision, au.GATE_WARN)
+        self.assertIn("falhas", _)
+        self.assertEqual(au.release_gate_decision(None, [pres_mtime])[0], au.GATE_BLOCKED)
+
+    def test_gate_legacy_slot_falls_back(self):
+        self.project.state.pop("audits", None)
+        self.project.state["last_audit"] = {"date": "2026-01-01T00:00:00", "failed": 0,
+                                            "identical": 0, "suspect": 0}
+        legacy = au.audit_entry_for(self.project, wp.TRACK_FULL)
+        self.assertIsNotNone(legacy)
+        assert legacy is not None
+        self.assertEqual(legacy["failed"], 0)
+
+    def test_gate_non_legit_identical_warns(self):
+        entry = {"date": datetime.now().isoformat(timespec="milliseconds"),
+                 "failed": 0, "suspect": 0, "identical": 3, "identical_legit": 2}
+        decision, reason = au.release_gate_decision(entry, [])
+        self.assertEqual(decision, au.GATE_WARN)
+        self.assertIn("1 idênticas a revisar", reason)
+        entry["identical_legit"] = 3
+        self.assertEqual(au.release_gate_decision(entry, [])[0], au.GATE_OK)
 
     def test_missing_input_gate(self):
         (self.project.root / "input" / "enGB.json").unlink()
@@ -122,9 +233,13 @@ class TestAuditCategories(TempDirCase):
         state = json.loads(
             (self.project.root / "project.json").read_text(encoding="utf-8"))
         audit = state["last_audit"]
-        self.assertEqual(audit["failed"], 1)
-        self.assertEqual(audit["identical"], 1)
-        self.assertEqual(audit["suspect"], 2)
+        self.assertEqual(audit["failed"], 3)
+        self.assertEqual(audit["identical"], 2)
+        self.assertEqual(audit["identical_legit"], 1)
+        self.assertEqual(audit["suspect"], 3)
+        self.assertEqual(audit["track"], wp.TRACK_PRESERVED)
+        self.assertEqual(state["audits"][wp.TRACK_PRESERVED]["failed"], 3)
+        self.assertNotIn(wp.TRACK_FULL, state["audits"])
         self.assertTrue(audit["date"])
 
 
@@ -263,10 +378,14 @@ class TestReleaseGate(TempDirCase):
         self.assertEqual(au.release_gate_decision(clean, [older])[0],
                          au.GATE_OK)
         ident = {"date": "2026-07-25T10:00:00",
-                 "failed": 0, "identical": 340, "suspect": 0}
+                 "failed": 0, "identical": 340, "identical_legit": 340, "suspect": 0}
         decision, reason = au.release_gate_decision(ident, [older])
-        self.assertEqual(decision, au.GATE_OK)  # idênticas não bloqueiam
+        self.assertEqual(decision, au.GATE_OK)  # idênticas LEGÍTIMAS não bloqueiam
         self.assertIn("340", reason)
+        # 340 idênticas sem marcação de legítimas → revisar (WARN), não OK
+        unmarked = {"date": "2026-07-25T10:00:00",
+                    "failed": 0, "identical": 340, "suspect": 0}
+        self.assertEqual(au.release_gate_decision(unmarked, [older])[0], au.GATE_WARN)
 
     def test_date_only_schema_not_stale_same_day(self):
         # Schema antigo (date-only): auditoria do mesmo dia não é velha.

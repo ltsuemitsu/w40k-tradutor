@@ -104,20 +104,53 @@ class SmartGlossary:
         self._preserve_terms_list: List[str] = []  # sorted by length desc for contains matching
         self._combined_pattern = None
         self._changed = False
+        self.load_error: Optional[str] = None   # arquivo ilegível/malformado
+        self.skipped: List[str] = []            # entradas inválidas (ignoradas)
         if path and os.path.exists(path):
             self.load()
     
     def load(self):
+        """Carrega o glossário. Entradas inválidas são puladas (e reportadas em
+        self.skipped) em vez de derrubar o arquivo inteiro; arquivo ilegível vai
+        para self.load_error. Quem decide abortar é o chamador (sanity())."""
+        self.entries = {}
+        self.skipped = []
+        self.load_error = None
         try:
             with open(self.path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-            for item in data.get("terms", []):
-                self.entries[item["term_english"].lower()] = item
-            self._rebuild_index()
-            logger.info(f"Glossário: {len(self.entries)} termos carregados.")
         except Exception as e:
-            logger.warning(f"Glossário não carregado: {e}")
-    
+            self.load_error = str(e)
+            logger.error(f"Glossário não carregado ({self.path}): {e}")
+            return
+        raw_terms = data.get("terms", []) if isinstance(data, dict) else []
+        if not isinstance(raw_terms, list):
+            raw_terms = []
+        for item in raw_terms:
+            if not isinstance(item, dict):
+                self.skipped.append(repr(item)[:80])
+                continue
+            en = item.get("term_english")
+            if not isinstance(en, str) or not en.strip():
+                self.skipped.append(repr(item)[:80])
+                continue
+            self.entries[en.strip().lower()] = item
+        if self.skipped:
+            logger.error(
+                f"Glossário: {len(self.skipped)} entrada(s) inválida(s) ignorada(s): "
+                + "; ".join(self.skipped[:5]))
+        self._rebuild_index()
+        logger.info(f"Glossário: {len(self.entries)} termos carregados.")
+
+    def sanity(self) -> Dict[str, object]:
+        """Diagnóstico do carregamento — o índice de preserve NUNCA pode ficar
+        vazio quando o arquivo tem termos (bug clássico: 1 entrada ruim matava
+        o glossário inteiro em silêncio)."""
+        index_size = len(self._preserve_index) if self.preserve_mode == "preserve" else None
+        ok = self.load_error is None and not (self.skipped and not self.entries)
+        return {"loaded": len(self.entries), "skipped": len(self.skipped),
+                "load_error": self.load_error, "preserve_index": index_size, "ok": ok}
+
     def _rebuild_index(self):
         """Pre-compute preserve index for fast lookups."""
         self._preserve_index = set()
@@ -126,20 +159,17 @@ class SmartGlossary:
         for key, entry in self.entries.items():
             if entry.get("preserve") or entry.get("category", "").lower() in preserve_cats_lower:
                 self._preserve_index.add(key)
-                self._preserve_terms_list.append(entry.get("term_english", key))
+                self._preserve_terms_list.append(str(entry.get("term_english", key)).strip())
         # Sort by length descending so longer terms match first (prevents partial matches)
         self._preserve_terms_list.sort(key=len, reverse=True)
         # Pre-build combined regex for O(1) contains matching (instead of 2694 individual regexes)
         self._combined_pattern = None
         if self._preserve_terms_list:
-            # Split into batches of 400 terms to avoid overly long regex
-            batch_size = 400
-            patterns = []
-            for i in range(0, len(self._preserve_terms_list), batch_size):
-                batch = self._preserve_terms_list[i:i+batch_size]
-                escaped = [re.escape(t) for t in batch]
-                patterns.append(r'\b(?:' + '|'.join(escaped) + r')\b')
-            self._combined_pattern = re.compile('|'.join(patterns), re.IGNORECASE)
+            # (?<!\w)…(?!\w) em vez de \b: 105 termos reais terminam em ')'/'!'/"'"
+            # (ex.: "Advanced Skill: Lore (Imperium)") e \b nunca casava com eles.
+            escaped = [re.escape(t) for t in self._preserve_terms_list]
+            self._combined_pattern = re.compile(
+                r"(?<!\w)(?:" + "|".join(escaped) + r")(?!\w)", re.IGNORECASE)
     
     def save(self):
         if not self.path or not self._changed:
@@ -217,15 +247,17 @@ class SmartGlossary:
         return "clean", []
 
     def en_to_pt_map(self) -> Dict[str, str]:
-        """EN (original case from glossary) → PT for free fullize replace."""
+        """EN (original case from glossary) → PT for free fullize replace.
+
+        Includes every entry with a real translation (EN ≠ PT). Fullize is a
+        free replace pass — it must not be limited to preserve-index terms
+        (those are for keeping EN during the LLM pass).
+        """
         out: Dict[str, str] = {}
         for entry in self.entries.values():
             en = (entry.get("term_english") or "").strip()
             pt = (entry.get("term_translated") or "").strip()
-            if not en or not pt:
-                continue
-            # Only entries that participate in preserve index
-            if en.lower() not in self._preserve_index:
+            if not en or not pt or en == pt:
                 continue
             out[en] = pt
         return out
@@ -436,11 +468,13 @@ class TermProtector:
     def protect(text: str, terms: List[str]) -> Tuple[str, Dict[str, str]]:
         if not text or not terms:
             return text, {}
-        uniq = sorted({t for t in terms if t}, key=len, reverse=True)
+        uniq = sorted({t.strip() for t in terms if t and t.strip()}, key=len, reverse=True)
         if not uniq:
             return text, {}
+        # Lookarounds (não \b): termo que termina em ')'/'!'/"'" precisa casar
+        # antes de espaço/pontuação — mesma regra de SmartGlossary._rebuild_index.
         pattern = re.compile(
-            r"\b(?:" + "|".join(re.escape(t) for t in uniq) + r")\b",
+            r"(?<!\w)(?:" + "|".join(re.escape(t) for t in uniq) + r")(?!\w)",
             re.IGNORECASE,
         )
         matches = list(pattern.finditer(text))
@@ -503,6 +537,8 @@ _MF_PAIR_MAP = {
     ("lord", "lady"): ("lorde", "lady"),
     ("lordship", "ladyship"): ("senhoria", "senhoria"),
     ("his lordship", "her ladyship"): ("sua senhoria", "sua senhoria"),
+    ("your lordship", "your ladyship"): ("sua senhoria", "sua senhoria"),
+    ("my lord", "my lady"): ("meu lorde", "minha lady"),
     ("his lord", "her lady"): ("seu lorde", "sua lady"),
     ("master", "mistress"): ("mestre", "mestra"),
     ("sir", "ma'am"): ("senhor", "senhora"),
@@ -588,11 +624,22 @@ def scrub_leaked_term_placeholders(text: str) -> str:
 
 
 
+_TAG_TOKEN_RE = re.compile(r"\{[^{}]*\}")
+_MF_TOKEN_RE = re.compile(r"^\{?(rt_mf|mf)\|([^{}|]*)\|([^{}]*)\}?$", re.IGNORECASE)
+
+
 def fullize_text(text: str, en_to_pt: Dict[str, str]) -> str:
     """Free replace: glossary EN terms → term_translated (longest-first).
 
     Uses (?<!\\w)...(?!\\w) instead of \\b so terms ending in ')' still match,
     e.g. ``Base Skill: Lore (Imperium)``.
+
+    NUNCA toca o corpo de ``{...}``: o parâmetro de ``{g|Encyclopedia:Psyker}``,
+    ``{g|ib:Medikit}``, ``{bind|…}``, ``{uip|…}`` etc. é um ID que o jogo usa
+    para procurar a entrada — traduzi-lo quebra o link (901 tags quebradas no
+    DH Full 0.1.0, 29+8 no RT Full 1.6.1.514). Única exceção: os lados de
+    ``{mf|a|b}`` / ``{rt_mf|a|b}`` são texto visível — e só entram os dois
+    juntos (nunca meio traduzido).
     """
     if not text or not en_to_pt:
         return text
@@ -613,7 +660,33 @@ def fullize_text(text: str, en_to_pt: Dict[str, str]) -> str:
     def repl(m: re.Match) -> str:
         return lower_map.get(m.group(0).lower(), m.group(0))
 
-    return pattern.sub(repl, text)
+    def seg(s: str) -> str:
+        return pattern.sub(repl, s) if s else s
+
+    if "{" not in text:
+        return seg(text)
+    out: List[str] = []
+    pos = 0
+    for m in _TAG_TOKEN_RE.finditer(text):
+        out.append(seg(text[pos:m.start()]))
+        tok = m.group(0)
+        mm = _MF_TOKEN_RE.match(tok)
+        if mm:
+            a, b = seg(mm.group(2)), seg(mm.group(3))
+            # só aceita se os dois lados mudaram juntos (ou nenhum)
+            if (a != mm.group(2)) == (b != mm.group(3)):
+                tok = "{" + mm.group(1) + "|" + a + "|" + b + "}"
+        out.append(tok)
+        pos = m.end()
+    out.append(seg(text[pos:]))
+    return "".join(out)
+
+
+def fullize_tag_violations(old: str, new: str) -> bool:
+    """True se o fullize alterou algum token ``{...}`` (exceto lados de mf)."""
+    def tags(s: str) -> List[str]:
+        return [t for t in _TAG_TOKEN_RE.findall(s) if not _MF_TOKEN_RE.match(t)]
+    return tags(old) != tags(new)
 
 
 def fullize_file(input_path: str, output_path: str, glossary_path: str) -> int:
@@ -623,23 +696,35 @@ def fullize_file(input_path: str, output_path: str, glossary_path: str) -> int:
         logger.error("Arquivo inválido para --fullize")
         return 1
     glossary = SmartGlossary(glossary_path, preserve_mode="preserve")
+    if glossary.load_error:
+        logger.error(f"Glossário ilegível ({glossary_path}): {glossary.load_error}")
+        return 1
+    if glossary.skipped:
+        logger.error(f"Glossário: {len(glossary.skipped)} entrada(s) inválida(s) ignorada(s).")
     en_to_pt = glossary.en_to_pt_map()
     if not en_to_pt:
         logger.warning("Nenhum par EN→PT no glossário para fullize.")
     changed = 0
+    violations = 0
     for key, val in data["strings"].items():
         if not isinstance(val, dict):
             continue
         old = val.get("Text", "")
         new = fullize_text(old, en_to_pt)
         if new != old:
+            if fullize_tag_violations(old, new):
+                # Invariante: corpo de {…} é intocável — mantém o original.
+                violations += 1
+                logger.error(f"Fullize: tag alterada em {key} — string mantida.")
+                continue
             val["Text"] = new
             val.pop("_preserved", None)
             val["_fullized"] = True
             changed += 1
     atomic_save(data, output_path)
-    logger.info(f"Fullize: {changed} strings altered | out={output_path} | glossary pairs={len(en_to_pt)}")
-    return 0
+    logger.info(f"Fullize: {changed} strings alteradas | out={output_path} | glossary pairs={len(en_to_pt)}"
+                + (f" | VIOLAÇÕES DE TAG: {violations}" if violations else ""))
+    return 1 if violations else 0
 
 
 # ─── ENGINE DE TRADUÇÃO ───
@@ -939,12 +1024,28 @@ def process_batch(batch: List[Tuple[str,dict]], system_prompt: str, model: str, 
 
         data: Dict[str, dict] = {}
         for i, key in enumerate(keys):
+            # Termo travado que o LLM "esqueceu" (placeholder ausente na resposta):
+            # o restore descarta o resto, então marcamos para a auditoria pegar.
+            term_ph = [p for p in ph_list[i] if "W40KT" in p]
+            dropped_terms = False
+            if term_ph:
+                expected = set()
+                for p in term_ph:
+                    mnum = re.search(r"(?:W40KT|TERM)(\d+)", p, re.I)  # não \d+: "W40KT" tem "40"
+                    if mnum:
+                        expected.add(int(mnum.group(1)))
+                found = {int(x) for x in
+                         re.findall(r"(?:W40KT|TERM)(\d+)", translated[i] or "", re.I)}
+                dropped_terms = bool(expected - found)
             restored = TagProtector.restore(translated[i], ph_list[i])
             # Term locks may use [[W40KTn]] / legacy §TERM — restore via combined ph
             restored = TermProtector.restore(restored, ph_list[i])
             restored = localize_gender_tags(restored)
             restored = scrub_leaked_term_placeholders(restored)
-            data[key] = {"Offset": offsets[i], "Text": restored}
+            entry = {"Offset": offsets[i], "Text": restored}
+            if dropped_terms:
+                entry["_term_dropped"] = True
+            data[key] = entry
         return data
     except Exception as e:
         logger.error(f"process_batch error: {e}")
@@ -1066,6 +1167,23 @@ def main():
     
     preserve_cats = set(c.strip().lower() for c in args.preserve_cats.split(","))
     glossary = SmartGlossary(args.glossary, args.mode, preserve_cats)
+    sanity = glossary.sanity()
+    if sanity["skipped"]:
+        logger.warning(f"Glossário: {sanity['skipped']} entrada(s) inválida(s) ignorada(s).")
+    if not sanity["ok"]:
+        # Nunca rodar pagando com o glossário "morto" (1 entrada ruim derrubava tudo
+        # em silêncio e o índice de preserve ficava vazio).
+        logger.error(
+            "Glossário inutilizável: " + (
+                f"arquivo ilegível ({sanity['load_error']})." if sanity["load_error"]
+                else "todas as entradas são inválidas.")
+            + " Corrija o glossário e rode de novo.")
+        return 2
+    if (args.mode == "preserve" and sanity["loaded"]
+            and not sanity["preserve_index"]):
+        logger.warning(
+            "Glossário sem nenhum termo com preserve — a trilha Preservada sairá "
+            "igual a uma tradução completa.")
     blacklist = load_blacklist(args.blacklist)
     if blacklist:
         logger.info(f"Blacklist: {len(blacklist)} UUIDs serão pulados.")
@@ -1404,8 +1522,19 @@ def main():
     # Grava mapeamento de UUIDs preservados para segunda passada localizada
     if args.mode == "preserve" and preserve_map:
         try:
-            atomic_save(preserve_map, args.preserve_map)
-            logger.info(f"🗺️  Preserve map salvo: {args.preserve_map} ({len(preserve_map)} UUIDs)")
+            merged_map = dict(preserve_map)
+            if getattr(args, "resume", False) and os.path.exists(args.preserve_map):
+                # Retry cirúrgico (--retranslate-map) só vê os UUIDs selecionados:
+                # mesclar para não apagar o mapa completo da run original.
+                try:
+                    with open(args.preserve_map, 'r', encoding='utf-8') as f:
+                        prev_map = json.load(f)
+                    if isinstance(prev_map, dict):
+                        merged_map = {**prev_map, **preserve_map}
+                except Exception as e:
+                    logger.warning(f"Preserve map anterior ignorado ({e}).")
+            atomic_save(merged_map, args.preserve_map)
+            logger.info(f"🗺️  Preserve map salvo: {args.preserve_map} ({len(merged_map)} UUIDs)")
         except Exception as e:
             logger.warning(f"Não foi possível salvar preserve_map: {e}")
 

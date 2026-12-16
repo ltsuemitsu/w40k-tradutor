@@ -143,6 +143,22 @@ class TestPreflightCounts(TempDirCase):
         self.assertAlmostEqual(r.coverage, 1.0)
         self.assertEqual(r.coverage_terms, len(GLOSS_TERMS))
 
+    def test_coverage_counts_terms_ending_in_paren(self):
+        """BUG FIX: \\b nunca casava "Lore (Imperium)" → cobertura 0 para os
+        105 termos reais desse tipo."""
+        gloss = make_glossary(self.tmp / "paren.json", [
+            {"term_english": "Advanced Skill: Lore (Imperium)",
+             "term_translated": "Perícia Avançada: Saber (Imperium)",
+             "category": "skill", "preserve": True}])
+        loc = make_loc(self.tmp / "en_paren.json", {
+            "a": "Requires Advanced Skill: Lore (Imperium) to use.",
+            "b": "Unrelated text with no term at all here."})
+        r = pf.run_preflight(loc, gloss)
+        self.assertEqual(r.coverage_terms, 1)
+        self.assertIsNotNone(r.coverage)
+        self.assertAlmostEqual(r.coverage, 0.5)
+        self.assertEqual(r.inline_locked, 1)
+
     def test_candidates_finds_repeated_unknown_terms(self):
         r = pf.run_preflight(self.input, self.gloss)
         cand = dict(r.candidates)
@@ -170,6 +186,35 @@ class TestPreflightCounts(TempDirCase):
         terms = [t for t, _ in result]
         self.assertNotIn("Plasma Gun", terms)
         self.assertNotIn("The", terms)
+
+    def test_candidates_drops_contractions_and_discourse(self):
+        texts = [
+            "It's fine. It's fine. It's fine. "
+            "I'll go. I'll go. I'll go. "
+            "However the Void Blade cuts. However the Void Blade cuts. "
+            "However the Void Blade cuts. "
+            "Whenever you fire. Whenever you fire. Whenever you fire.",
+        ]
+        result = pf.scan_candidate_terms(texts, glossary_keys=set(), min_count=3)
+        terms = [t for t, _ in result]
+        self.assertNotIn("It's", terms)
+        self.assertNotIn("I'll", terms)
+        self.assertNotIn("However", terms)
+        self.assertNotIn("Whenever", terms)
+        self.assertIn("Void Blade", terms)
+
+    def test_candidates_strips_encyclopedia_keys(self):
+        texts = [
+            "Deals {g|Encyclopedia:DamageGlossary}damage{/g}.",
+            "Deals {g|Encyclopedia:DamageGlossary}damage{/g}.",
+            "Deals {g|Encyclopedia:DamageGlossary}damage{/g}.",
+            "The Star Port opens. The Star Port opens. The Star Port opens.",
+        ]
+        result = pf.scan_candidate_terms(texts, glossary_keys=set(), min_count=3)
+        terms = [t for t, _ in result]
+        self.assertNotIn("Encyclopedia", terms)
+        self.assertNotIn("DamageGlossary", terms)
+        self.assertIn("Star Port", terms)
 
 
 class TestDurationHint(unittest.TestCase):
