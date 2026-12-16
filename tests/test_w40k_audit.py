@@ -239,6 +239,109 @@ class TestAuditCategories(TempDirCase):
                          "Você dispara a Plasma Gun.")
         self.assertEqual(au.repair_preserved_articles(self.project, wp.TRACK_PRESERVED)["changed"], 0)
 
+    def test_repair_preserved_doubled_articles(self):
+        """LLM mistura contração PT + 'the': 'do the God-Emperor' → 'do
+        God-Emperor' (motor) e o que já está gravado como 'do o X' sai no
+        mesmo reparo; 'a Ele' (pronome) não é tocado."""
+        (self.tmp / "glossary.json").write_text(json.dumps({"metadata": {}, "terms": [
+            {"term_english": "God-Emperor", "term_translated": "Deus-Imperador", "preserve": True},
+            {"term_english": "Inquisition", "term_translated": "Inquisição", "preserve": True,
+             "gender": "f"}]}), encoding="utf-8")
+        master = make_loc(self.project.output_path(wp.TRACK_PRESERVED), {
+            "u-1": "Louvado seja do the God-Emperor e do o God-Emperor.",
+            "u-2": "Fiel a do the Inquisition. Em vez de a Ele.",
+            "u-3": "Limpo."})
+        res = au.repair_preserved_articles(self.project, wp.TRACK_PRESERVED)
+        self.assertEqual(res["changed"], 2)
+        texts = {u: e["Text"] for u, e in json.loads(master.read_text(encoding="utf-8"))["strings"].items()}
+        self.assertEqual(texts["u-1"], "Louvado seja do God-Emperor e do God-Emperor.")
+        self.assertEqual(texts["u-2"], "Fiel a da Inquisition. Em vez de a Ele.")
+        self.assertEqual(au.repair_preserved_articles(self.project, wp.TRACK_PRESERVED)["changed"], 0)
+
+    def test_repair_master_terms(self):
+        """PO: Tech-Priest em EN e Arch-Militant = Arqui-Militante — híbridos
+        das duas trilhas somem, tags intactas, idempotente."""
+        master = make_loc(self.project.output_path(wp.TRACK_PRESERVED), {
+            "u-1": "{n}Ambos os Tech-Sacerdotes{g|Encyclopedia:Tech-Sacerdote} e o o Arch-Militante.{/n}",
+            "u-2": "A Tech-Padre sorri."})
+        res = au.repair_master_terms(self.project, wp.TRACK_PRESERVED)
+        self.assertEqual(res["counts"]["tech_hybrid"], 2)   # o da tag não conta
+        texts = {u: e["Text"] for u, e in json.loads(master.read_text(encoding="utf-8"))["strings"].items()}
+        self.assertEqual(texts["u-1"], "{n}Ambos os Tech-Priests{g|Encyclopedia:Tech-Sacerdote} e o o Arch-Militant.{/n}")
+        self.assertEqual(texts["u-2"], "O Tech-Priest sorri.")
+        self.assertEqual(au.repair_master_terms(self.project, wp.TRACK_PRESERVED)["changed"], 0)
+
+    def test_fix_full_articles(self):
+        """Completa antiga (par 'the X → O X'): contração, artigo dobrado,
+        gênero pelo glossário e minúscula no meio da frase; início de frase
+        e tags intactos; idempotente."""
+        import tradutor
+        pt = {"império": "m", "adeptus mechanicus": "m", "drukhari": "mp", "mercador rogue": "m",
+              "expansão": "f", "tech-priest": "m"}
+        pat = tradutor._terms_pattern(tuple(sorted(pt, key=len, reverse=True)))
+
+        def f(s):
+            return au.fix_full_articles(s, pt, pat, [(m.start(), m.end()) for m in au._TAG_BODY_RE.finditer(s)])
+
+        self.assertEqual(f("Anais de O Império"), "Anais do Império")
+        self.assertEqual(f("Queimado por O Imperador"), "Queimado pelo Imperador")
+        self.assertEqual(f("Os lábios do O Arqui-Militante"), "Os lábios do Arqui-Militante")
+        self.assertEqual(f("negociador da Os Drukhari"), "negociador dos Drukhari")
+        self.assertEqual(f("Quantos servos de A Adeptus Mechanicus há?"), "Quantos servos do Adeptus Mechanicus há?")
+        self.assertEqual(f("O A Tech-Priest vira a cabeça."), "O Tech-Priest vira a cabeça.")
+        self.assertEqual(f("dada a O Mercador Rogue"), "dada ao Mercador Rogue")
+        self.assertEqual(f("Convenceu a O Arqui-Militante a obedecer"), "Convenceu ao Arqui-Militante a obedecer")
+        self.assertEqual(f("que O Imortal havia levado"), "que o Imortal havia levado")
+        self.assertEqual(f("O Imperador protege. Que o O Deus-Imperador o ajude."),
+                         "O Imperador protege. Que o Deus-Imperador o ajude.")
+        self.assertEqual(f("{n}O Imperador protege.{/n} E O Império segue."),
+                         "{n}O Imperador protege.{/n} E o Império segue.")
+        self.assertEqual(f("Mundos de A Expansão"), "Mundos da Expansão")
+        for s in ("Anais de O Império", "Os lábios do O Arqui-Militante", "que O Imortal"):
+            self.assertEqual(f(f(s)), f(s))
+
+    def test_fix_tech_compounds(self):
+        """Opção A do PO: títulos em EN (como Tech-Priest), conceitos em PT
+        completo; artigo acompanha o gênero; Tech-Priest/Tech-Use intactos."""
+        import tradutor
+        fp = tradutor._terms_pattern(au._FORMS_SORTED)
+        g = dict(au._FORMS_GENDERS)
+
+        def f(s):
+            return au._fix_compounds_text(s, g, fp)
+
+        self.assertEqual(f("A Tecnologia-Interrogador Brasswhisper"), "O Tech-Interrogator Brasswhisper")
+        self.assertEqual(f('"Tech-companheiro, você precisa"'), '"Tech-Comrade, você precisa"')
+        self.assertEqual(f("os tech-irmãos, pois"), "os Tech-Brethren, pois")
+        self.assertEqual(f("da Tecnologia-Adeptos"), "dos Tech-Adepts")
+        self.assertEqual(f("é a Tecnologia-heresia que destruiu"), "é a heresia tecnológica que destruiu")
+        self.assertEqual(f("Tecnologia-heresia é ruim."), "Heresia tecnológica é ruim.")
+        self.assertEqual(f("O The tech-xamã ergue"), "O xamã tecnológico ergue")
+        self.assertEqual(f("de the tech-catedral"), "da catedral tecnológica")
+        self.assertEqual(f("A Tecnologia-xamã ergue"), "O xamã tecnológico ergue")
+        self.assertEqual(f("natureza the tech-herética"), "natureza tecnologicamente herética")
+        self.assertEqual(f("O Tech-Priest usa Tech-Use."), "O Tech-Priest usa Tech-Use.")
+        self.assertEqual(f("{g|Encyclopedia:Tech-Sacerdote} o Tech-Adepto"), "{g|Encyclopedia:Tech-Sacerdote} o Tech-Adept")
+        master = make_loc(self.project.output_path(wp.TRACK_PRESERVED), {"u-1": "O tech-irmão sorri."})
+        res = au.repair_tech_compounds(self.project, wp.TRACK_PRESERVED)
+        self.assertEqual((res["changed"], res["counts"]), (1, {"irmão": 1}))
+        self.assertEqual(json.loads(master.read_text(encoding="utf-8"))["strings"]["u-1"]["Text"], "O Tech-Brother sorri.")
+        self.assertEqual(au.repair_tech_compounds(self.project, wp.TRACK_PRESERVED)["changed"], 0)
+
+    def test_audit_flags_cap_article_in_full(self):
+        """Completa: 'de O Império' no meio da frase é Suspeita
+        (artigo_maiusculo); início de frase, quebra \n e rótulo 'X:' não."""
+        master = make_loc(self.project.output_path(wp.TRACK_FULL), {
+            "u-1": "Anais de O Império.", "u-2": "O Império protege.",
+            "u-3": "Relatório:\\nO Império segue.", "u-4": "Missão: O Império.",
+            "u-5": "que O Imortal havia levado"})
+        (self.tmp / "input").mkdir(exist_ok=True)
+        inp = self.tmp / "input" / "enGB.json"
+        inp.write_text(json.dumps({"strings": {u: {"Text": "Annals of the Imperium."} for u in ("u-1", "u-2", "u-3", "u-4", "u-5")}}), encoding="utf-8")
+        report = au.audit_output(master, inp, None, check_articles=True)
+        flagged = {r["uuid"] for r in report["rows"] if r["reason"] == "artigo_maiusculo"}
+        self.assertEqual(flagged, {"u-1", "u-5"})
+
     def test_repair_full_tags(self):
         """Completa com {g|Encyclopedia:Kit} (fullize antigo dentro da tag)
         recebe o token da Preservada, posição a posição, sem tocar no texto."""

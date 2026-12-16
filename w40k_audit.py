@@ -174,13 +174,18 @@ def _english_hits_outside_terms(module, pt: str, preserve_pattern) -> List[str]:
 
 
 def audit_output(output_path: Path, input_path: Path,
-                 glossary_path: Optional[Path] = None) -> Dict[str, Any]:
+                 glossary_path: Optional[Path] = None,
+                 check_articles: bool = False) -> Dict[str, Any]:
     """Audita um output contra o input EN.
 
     glossary_path (opcional): termos com preserve ficam em EN na trilha
     Preservada por decisão de projeto — a heurística 'meio traduzido' do
     script ignora palavras-inglês que estejam DENTRO de um desses termos
     (1.914 dos 1.920 'suspeitos' do RT Preserved eram isso).
+
+    check_articles (trilha Completa): artigo maiúsculo no meio da frase
+    ("Anais de O Império", herança do par antigo "the X → O X") é Suspeita
+    com reason 'artigo_maiusculo' — repara com repair_full_articles.
 
     Retorna {"rows": [{uuid, category, reason, en, pt, legit}], "counts":
     {failed, identical, identical_legit, suspect}, "total": N}. Levanta
@@ -270,6 +275,9 @@ def audit_output(output_path: Path, input_path: Path,
         if leaks:
             _add(uuid, "suspect", "placeholder_vazou")
             continue
+        if check_articles and _mid_sentence_cap_article(pt):
+            _add(uuid, "suspect", "artigo_maiusculo")
+            continue
         # Tag {mf|a|b} IGUAL à do EN = lados não traduzidos ('{mf||wo}' de
         # 'lay{mf||wo}man' virou 'leigo{mf||wo}' → 'leigowo' no jogo).
         en_tags = set(_MF_TAG_RE.findall(en))
@@ -311,7 +319,8 @@ def run_audit(project: wp.Project, track: str) -> Dict[str, Any]:
         raise wp.ProjectError(
             f"Nenhum master registrado para a trilha {track}.")
     report = audit_output(output, input_path,
-                          _pf.resolve_glossary_path(project, repo_root=REPO_ROOT))
+                          _pf.resolve_glossary_path(project, repo_root=REPO_ROOT),
+                          check_articles=(track == wp.TRACK_FULL))
     report["track"] = track
     report["date"] = datetime.now().isoformat(timespec="milliseconds")
 
@@ -488,6 +497,8 @@ def repair_preserved_articles(project: wp.Project, track: str = wp.TRACK_PRESERV
             continue
         old = entry.get("Text") or ""
         new = tradutor.fix_articles_before_terms(old, sg._combined_pattern, genders)
+        # "do o God-Emperor" (LLM mistura contração PT + artigo) → "do God-Emperor"
+        new = tradutor.fix_double_articles(new, sg._combined_pattern, genders)
         if new != old:
             changed += 1
             if len(examples) < 8:
@@ -565,6 +576,356 @@ def repair_full_tags(project: wp.Project, dry_run: bool = False) -> Dict[str, An
         _atomic_write_json(full, full_path)
     return {"changed": changed, "backup": backup, "unaligned": unaligned,
             "dry_run": dry_run, "examples": examples}
+
+
+# --- Reparo da Completa antiga: terminologia + artigos --------------------
+# PO (2026-12-16): Arch-Militant = Arqui-Militante; Tech-Priest fica em EN.
+_TERM_FIXES: List[Tuple["re.Pattern[str]", str]] = [
+    (re.compile(r"\bArcont[ei]-Militant(?:e)?\b"), "Arqui-Militante"),
+    (re.compile(r"\bArch-Militante\b"), "Arch-Militant"),
+]
+_TECH_HYBRID_RE = re.compile(
+    r"\b(?:Tecnologia-(?:Sacerdot(?:e|es|isa|isas|ista)|Priests?e?|Padre)|"
+    r"Tec-Sacerdotes?|Tech-Sacerdot(?:e|es|a|as|ista|istas)?|Tech-Padres?|"
+    r"Sacerdotes?-o Tech|Sacerdotisa-The Tech)\b")
+
+
+def _tech_hybrid_repl(m: "re.Match[str]") -> str:
+    plural = re.search(r"Sacerdotes|Sacerdotisas|Sacerdotistas|Priests|Padres|isas|istas", m.group(0))
+    return "Tech-Priests" if plural else "Tech-Priest"
+
+
+_TECH_ART_RE = re.compile(r"\b(a|as|da|das|na|nas|à|às|uma)\s+(Tech-Priests?)\b", re.IGNORECASE)
+_TECH_ART_MAP = {"a": "o", "as": "os", "da": "do", "das": "dos", "na": "no", "nas": "nos",
+                 "à": "ao", "às": "aos", "uma": "um"}
+
+
+def _fix_tech_article(text: str) -> str:
+    """Tech-Priest é masculino em PT ("o Tech-Priest") — corrige "A Tech-Priest"."""
+    def repl(m: "re.Match[str]") -> str:
+        art = _TECH_ART_MAP[m.group(1).lower()]
+        return (art.capitalize() if m.group(1)[0].isupper() else art) + " " + m.group(2)
+    return _TECH_ART_RE.sub(repl, text)
+
+
+def _fix_terms_text(text: str) -> str:
+    out, pos = [], 0
+    for m in _TAG_BODY_RE.finditer(text or ""):
+        out.append(_fix_tech_article(_TECH_HYBRID_RE.sub(_tech_hybrid_repl, (text or "")[pos:m.start()])))
+        for pat, rep in _TERM_FIXES:
+            out[-1] = pat.sub(rep, out[-1])
+        out.append(m.group(0))
+        pos = m.end()
+    tail = (text or "")[pos:]
+    tail = _fix_tech_article(_TECH_HYBRID_RE.sub(_tech_hybrid_repl, tail))
+    for pat, rep in _TERM_FIXES:
+        tail = pat.sub(rep, tail)
+    out.append(tail)
+    return "".join(out)
+
+
+def repair_master_terms(project: wp.Project, track: str,
+                        dry_run: bool = False) -> Dict[str, Any]:
+    """Normaliza termos nas duas trilhas conforme decisões do PO: híbridos do
+    Tech-Priest ("Tech-Sacerdote", "Tecnologia-Priest"…) → ``Tech-Priest(s)``
+    em EN; "Arconte-Militant(e)" → ``Arqui-Militante``. Nunca toca ``{...}``.
+    Idempotente; gravação com backup. Retorna {changed, backup, dry_run,
+    examples, counts}."""
+    output = project.track_path(track)
+    if output is None or not output.is_file():
+        raise wp.ProjectError(f"Nenhum master registrado para a trilha {track}.")
+    data = wp.load_localization(output)
+    changed = 0
+    counts: Dict[str, int] = {}
+    examples: List[Tuple[str, str, str]] = []
+    for uuid, entry in data["strings"].items():
+        if not isinstance(entry, dict) or entry.get("_skipped") or entry.get("_preserved"):
+            continue
+        old = entry.get("Text") or ""
+        new = _fix_terms_text(old)
+        if new == old:
+            continue
+        stripped = _strip_tags(old)
+        for pat, _ in _TERM_FIXES:
+            n = len(pat.findall(stripped))
+            if n:
+                counts[pat.pattern] = counts.get(pat.pattern, 0) + n
+        n = len(_TECH_HYBRID_RE.findall(stripped))
+        if n:
+            counts["tech_hybrid"] = counts.get("tech_hybrid", 0) + n
+        if _TAG_BODY_RE.findall(new) != _TAG_BODY_RE.findall(old):
+            raise RuntimeError(f"Reparo de termos mexeu em tag na string {uuid}")
+        changed += 1
+        if len(examples) < 8:
+            examples.append((uuid, old[:120], new[:120]))
+        if not dry_run:
+            entry["Text"] = new
+    backup = None
+    if changed and not dry_run:
+        backup = project._backup_existing(output, "terms")
+        _atomic_write_json(data, output)
+    return {"changed": changed, "backup": backup, "dry_run": dry_run,
+            "examples": examples, "counts": counts}
+
+
+_R_CAP_ART = re.compile(r"(?<![\wÀ-ÿ])(O|A|Os|As)\s+(?=[A-ZÀ-Ý])")
+
+
+def _pt_genders(glossary: Optional[Path]) -> Dict[str, str]:
+    """PT (minúsculas) → gênero, a partir do glossário: ``gender`` explícito,
+    senão artigo inicial da tradução, senão heurística do motor."""
+    import tradutor
+    if glossary is None:
+        return {}
+    sg = tradutor.SmartGlossary(str(glossary), preserve_mode="preserve")
+    out: Dict[str, str] = {}
+    for entry in sg.entries.values():
+        if not isinstance(entry, dict):
+            continue
+        pt = str(entry.get("term_translated") or "").strip().lower()
+        if not pt:
+            continue
+        g = tradutor.entry_gender(entry)
+        m = re.match(r"^(o|a|os|as)\b", pt)
+        if m:
+            g = {"o": "m", "a": "f", "os": "mp", "as": "fp"}[m.group(1)]
+            pt = pt[m.end():].strip()
+        out[pt] = g
+    return out
+
+
+def fix_full_articles(text: str, pt_genders: Dict[str, str],
+                      terms_pt: Optional["re.Pattern[str]"],
+                      tag_spans: List[Tuple[int, int]]) -> str:
+    """Repara artigos da Completa numa string (texto fora de ``{...}``):
+    artigo dobrado/contração com o gênero do glossário ("de O Império" →
+    "do Império", "do O Arqui-Militante" → "do Arqui-Militante", "A Adeptus
+    Mechanicus" → "O Adeptus Mechanicus") e artigo maiúsculo no meio da
+    frase em minúscula ("que O Imortal" → "que o Imortal"). Início de frase
+    mantém a maiúscula. Idempotente."""
+    import tradutor
+
+    def in_tag(pos: int) -> bool:
+        return any(a <= pos < b for a, b in tag_spans)
+
+    def cap_repl(m: "re.Match[str]") -> str:
+        if in_tag(m.start(1)):
+            return m.group(0)
+        g = tradutor._ART2_GENDER[m.group(1).lower()]
+        if terms_pt is not None:
+            tm = terms_pt.match(text, m.end(1))
+            if tm:
+                g = pt_genders.get(tm.group(0).lower(), g)
+        art = tradutor._ARTICLES.get(g, "o")
+        return (art.capitalize() if tradutor._at_sentence_start(text, m.start(1))
+                else art) + " "
+
+    out = _R_CAP_ART.sub(cap_repl, text)          # posições válidas em `text`
+    return tradutor.fix_double_articles(out, terms_pt, pt_genders)
+
+
+def repair_full_articles(project: wp.Project, dry_run: bool = False,
+                         examples_max: int = 8) -> Dict[str, Any]:
+    """Reparo da Completa antiga: 9 mil strings saíram do fullize antigo com
+    par "the X → O X" e hoje têm artigo maiúsculo no meio da frase ("Anais de
+    O Império", "Queimado por O Imperador") e gênero errado ("A Adeptus
+    Mechanicus"). Nunca toca ``{...}`` (tokens conferidos por string).
+    ``dry_run`` só conta. Retorna {changed, backup, dry_run, examples,
+    remaining}."""
+    gloss = _pf.resolve_glossary_path(project, repo_root=REPO_ROOT)
+    import tradutor  # lazy: o motor só é necessário aqui e no reparo
+    pt_genders = _pt_genders(gloss)
+    terms_pt = tradutor._terms_pattern(tuple(sorted(pt_genders, key=len, reverse=True))) if pt_genders else None
+    output = project.track_path(wp.TRACK_FULL)
+    if output is None or not output.is_file():
+        raise wp.ProjectError("Nenhum master registrado para a trilha completa.")
+    data = wp.load_localization(output)
+    changed = 0
+    examples: List[Tuple[str, str, str]] = []
+    for uuid, entry in data["strings"].items():
+        if not isinstance(entry, dict) or entry.get("_skipped") or entry.get("_preserved"):
+            continue
+        old = entry.get("Text") or ""
+        spans = [(m.start(), m.end()) for m in _TAG_BODY_RE.finditer(old)]
+        new = fix_full_articles(old, pt_genders, terms_pt, spans)
+        if new == old:
+            continue
+        if _TAG_BODY_RE.findall(new) != _TAG_BODY_RE.findall(old):
+            raise RuntimeError(f"Reparo de artigos mexeu em tag na string {uuid}")
+        changed += 1
+        if len(examples) < examples_max:
+            examples.append((uuid, old[:120], new[:120]))
+        if not dry_run:
+            entry["Text"] = new
+    backup = None
+    if changed and not dry_run:
+        backup = project._backup_existing(output, "articles")
+        _atomic_write_json(data, output)
+    remaining = sum(1 for e in data["strings"].values()
+                    if isinstance(e, dict) and not e.get("_skipped")
+                    and _R_CAP_ART.search(_strip_tags(e.get("Text") or "")))
+    return {"changed": changed, "backup": backup, "dry_run": dry_run,
+            "examples": examples, "remaining": remaining}
+
+
+def _strip_tags(text: str) -> str:
+    return _TAG_BODY_RE.sub(" ", text)
+
+
+# --- Compostos Tech-X que não são Tech-Priest (PO 2026-12-16, opção A) -------
+# Títulos/cargos ficam em EN como Tech-Priest; conceitos descritivos vão em
+# PT completo. Chave = 2ª parte do híbrido (minúscula) → (forma, gênero).
+_TECH_COMPOUND_RE = re.compile(r"\b(?:Tech|Tecnologia)-([A-Za-zà-ÿ]+)\b", re.IGNORECASE)
+_TECH_COMPOUNDS: Dict[str, Tuple[str, str]] = {
+    "irmão": ("Tech-Brother", "m"), "irmãos": ("Tech-Brethren", "mp"),
+    "irmã": ("Tech-Sister", "f"), "companheiro": ("Tech-Comrade", "m"),
+    "companheiros": ("Tech-Comrades", "mp"), "adepto": ("Tech-Adept", "m"),
+    "adeptos": ("Tech-Adepts", "mp"), "purgadores": ("Tech-Purgator", "m"),
+    "ordinador": ("Tech-Ordinator", "m"), "interrogador": ("Tech-Interrogator", "m"),
+    "núncio": ("Tech-Nuncio", "m"), "sacerdócio": ("Tech-Priesthood", "m"),
+    "heresia": ("heresia tecnológica", "f"), "heresias": ("heresias tecnológicas", "fp"),
+    "hereges": ("hereges tecnológicos", "mp"), "herética": ("tecnologicamente herética", ""),
+    "praga": ("praga tecnológica", "f"), "blight": ("praga tecnológica", "f"),
+    "leprosy": ("lepra tecnológica", "f"), "xamã": ("xamã tecnológico", "m"),
+    "catedral": ("catedral tecnológica", "f"), "clero": ("clero tecnológico", "m"),
+    "mutações": ("mutações tecnológicas", "fp"), "corrupção": ("corrupção tecnológica", "f"),
+    "sabotage": ("sabotagem tecnológica", "f"), "splicing": ("splice tecnológico", "m"),
+    "rituals": ("rituais tecnológicos", "mp"), "litanies": ("ladainhas tecnológicas", "fp"),
+    "commands": ("comandos tecnológicos", "mp"), "serviço": ("serviço tecnológico", "m"),
+    "station": ("estação tecnológica", "f"), "relic": ("relíquia tecnológica", "f"),
+    "phenomenon": ("fenômeno tecnológico", "m"), "unidade": ("unidade tecnológica", "f"),
+    "guards": ("guardas técnicos", "mp"),
+}
+
+
+def _regender_article(art_form: str, g: str) -> str:
+    """Artigo/contração acompanha o gênero do termo que vem a seguir
+    ("a Tech-Interrogador" → "o Tech-Interrogador"). Recebe só a forma."""
+    import tradutor
+    low = art_form.lower()
+    cap = art_form[0].isupper()
+    if not g:
+        art = low
+    elif low in ("um", "uma"):
+        art = "um" if g in ("m", "mp") else "uma"
+    elif low in ("o", "a", "os", "as"):
+        art = tradutor._ARTICLES.get(g, "o")
+    else:
+        art = tradutor._contract(low, tradutor._ARTICLES.get(g, "o"))
+    return (art.capitalize() if cap else art) + " "
+
+
+def _art_forms_pattern(forms: Tuple[str, ...]) -> "re.Pattern[str]":
+    return re.compile(
+        r"(?<![\wÀ-ÿ])((?:do|da|dos|das|no|na|nos|nas|ao|aos|à|às|pelo|pela|pelos|pelas|um|uma|o|a|os|as)\s+)"
+        r"(" + "|".join(re.escape(f) for f in forms) + r")(?![\wÀ-ÿ])", re.IGNORECASE)
+
+
+_FORMS_SORTED = tuple(sorted({f for f, g in _TECH_COMPOUNDS.values() if g}, key=len, reverse=True))
+_THE_BEFORE_ADJ_RE = re.compile(r"\bthe\s+(?=tech-herética\b)", re.IGNORECASE)
+_ART_FORMS_RE = _art_forms_pattern(_FORMS_SORTED)
+_FORMS_GENDERS = {f.lower(): g for f, g in _TECH_COMPOUNDS.values() if g}
+
+
+def _fix_compounds_text(text: str, pt_genders: Dict[str, str],
+                        forms_pattern: Optional["re.Pattern[str]"]) -> str:
+    import tradutor
+    out, pos = [], 0
+    for m in _TAG_BODY_RE.finditer(text or ""):
+        out.append(_fix_compounds_seg((text or "")[pos:m.start()], pt_genders, forms_pattern))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_fix_compounds_seg((text or "")[pos:], pt_genders, forms_pattern))
+    return "".join(out)
+
+
+def _fix_compounds_seg(seg: str, pt_genders: Dict[str, str],
+                       forms_pattern: Optional["re.Pattern[str]"]) -> str:
+    import tradutor
+
+    def repl(m: "re.Match[str]") -> str:
+        form = _TECH_COMPOUNDS.get(m.group(1).lower())
+        if form is None:
+            return m.group(0)                       # Tech-Priest, Tech-Use…: já certo
+        new = form[0]
+        if not new.startswith("Tech-") and tradutor._at_sentence_start(seg, m.start()):
+            new = new[0].upper() + new[1:]       # conceito PT: maiúscula só no início da frase
+        return new
+
+    # adjetivo ("natureza the tech-herética"): o "the" some antes do mapeamento
+    seg = _THE_BEFORE_ADJ_RE.sub("", seg)
+
+    # 1) troca o composto; 2) "the"/contração antes da nova forma; 3) artigo
+    #    PT que já estava ali acompanha o gênero ("a Tech-Interrogador" → "o")
+    out = _TECH_COMPOUND_RE.sub(repl, seg)
+    if forms_pattern is None:
+        return out
+    out = tradutor.fix_articles_before_terms(out, forms_pattern, pt_genders)
+    return _ART_FORMS_RE.sub(
+        lambda m: _regender_article(m.group(1).strip(), pt_genders.get(m.group(2).lower(), "")) + m.group(2),
+        out)
+
+
+def repair_tech_compounds(project: wp.Project, track: str,
+                          dry_run: bool = False) -> Dict[str, Any]:
+    """Compostos ``Tech-X`` que não são Tech-Priest (PO 2026-12-16, opção A):
+    títulos em EN (``Tech-Brother``, ``Tech-Adept``…), conceitos em PT
+    completo ("heresia tecnológica", "xamã tecnológico"). Nunca toca
+    ``{...}``; idempotente; gravação com backup."""
+    import tradutor
+    output = project.track_path(track)
+    if output is None or not output.is_file():
+        raise wp.ProjectError(f"Nenhum master registrado para a trilha {track}.")
+    forms = _FORMS_SORTED
+    forms_pattern = tradutor._terms_pattern(forms)
+    pt_genders = dict(_FORMS_GENDERS)
+    data = wp.load_localization(output)
+    changed = 0
+    counts: Dict[str, int] = {}
+    examples: List[Tuple[str, str, str]] = []
+    for uuid, entry in data["strings"].items():
+        if not isinstance(entry, dict) or entry.get("_skipped") or entry.get("_preserved"):
+            continue
+        old = entry.get("Text") or ""
+        new = _fix_compounds_text(old, pt_genders, forms_pattern)
+        if new == old:
+            continue
+        for m in _TECH_COMPOUND_RE.finditer(_strip_tags(old)):
+            k = m.group(1).lower()
+            if k in _TECH_COMPOUNDS:
+                counts[k] = counts.get(k, 0) + 1
+        if _TAG_BODY_RE.findall(new) != _TAG_BODY_RE.findall(old):
+            raise RuntimeError(f"Reparo de compostos mexeu em tag na string {uuid}")
+        changed += 1
+        if len(examples) < 8:
+            examples.append((uuid, old[:120], new[:120]))
+        if not dry_run:
+            entry["Text"] = new
+    backup = None
+    if changed and not dry_run:
+        backup = project._backup_existing(output, "compounds")
+        _atomic_write_json(data, output)
+    return {"changed": changed, "backup": backup, "dry_run": dry_run,
+            "examples": examples, "counts": counts}
+
+
+_BULLET_START_RE = re.compile(r"(?:[\\/][nN]|[:\[\-]|\{[^{}]*\})\s*$")
+
+
+def _mid_sentence_cap_article(pt: str) -> bool:
+    """Artigo maiúsculo no meio da frase fora de ``{...}`` (não após fim de
+    frase, quebra \\\\n, rótulo 'X:' ou início de lista)."""
+    import tradutor
+    spans = [(m.start(), m.end()) for m in _TAG_BODY_RE.finditer(pt)]
+    for m in _R_CAP_ART.finditer(pt):
+        if any(a <= m.start(1) < b for a, b in spans):
+            continue
+        if tradutor._at_sentence_start(pt, m.start(1)):
+            continue
+        if _BULLET_START_RE.search(pt[:m.start(1)]):
+            continue
+        return True
+    return False
 
 
 def mark_for_retry(project: wp.Project, track: str,
