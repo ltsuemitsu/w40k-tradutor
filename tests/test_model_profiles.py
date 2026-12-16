@@ -32,6 +32,33 @@ class TestModelProfiles(unittest.TestCase):
         mid, p = resolve_profile("kimi-for-coding")
         self.assertIn("kimi.com/coding", p["url"])
 
+    def test_token_plan_profiles(self):
+        """Perfis do Token Plan: chave "plan-*" ≠ id da API; Qwen cru → perfil
+        do plano; o mesmo id DeepSeek fora do plano segue para a DeepSeek direta."""
+        mid, p = resolve_profile("plan-deepseek-v4.1-flash")
+        self.assertEqual((mid, p["model"], p["provider"], p["role"]),
+                         ("plan-deepseek-v4.1-flash", "deepseek-v4.1-flash-1214", "Alibaba Token Plan", "bulk"))
+        self.assertIn("qwencloudapi.com/compatible-mode/v1", p["url"])
+        self.assertEqual(p["extra_body"], {"enable_thinking": False})
+        self.assertEqual(resolve_profile("plan-deepseek-v4-pro")[1]["model"], "deepseek-v4-pro-0813")
+        self.assertEqual(resolve_profile("plan-qwen3.8-max")[1]["model"], "qwen3.8-max")
+        mid, p = resolve_profile("qwen3.7-plus")  # id cru
+        self.assertEqual((mid, p["model"], p["provider"]), ("plan-qwen3.8-flash", "qwen3.7-plus", "Alibaba Token Plan"))
+        self.assertEqual(resolve_profile("deepseek-v4-pro")[1]["provider"], "DeepSeek")
+        self.assertNotIn("model", resolve_profile("deepseek-v4-pro")[1])
+        self.assertEqual(recommended_workers("plan-deepseek-v4.1-flash"), 6)
+
+    def test_token_plan_disables_thinking_extra_body(self):
+        import tradutor
+        url = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
+        eng = tradutor.TranslationEngine(model="deepseek-v4.1-flash-1214", api_key="k", base_url=url)
+        self.assertEqual(eng._extra_body, {"enable_thinking": False})
+        eng = tradutor.TranslationEngine(model="deepseek-v4.1-flash-1214", api_key="k", base_url=url,
+                                         extra_body={"enable_thinking": False})
+        self.assertEqual(eng._extra_body, {"enable_thinking": False})
+        eng2 = tradutor.TranslationEngine(model="deepseek-v4-flash", api_key="k", base_url="https://api.deepseek.com")
+        self.assertIsNone(eng2._extra_body)
+
     def test_summary_nonempty(self):
         self.assertIn("workers=", profile_summary("deepseek-v4-flash"))
 

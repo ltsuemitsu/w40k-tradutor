@@ -150,7 +150,41 @@ Windows** (Windows Credential Manager via `keyring`).
 **Não** coloque chaves em arquivos do projeto, no `glossary.json`, nem em issues.
 
 Variáveis úteis: `DEEPSEEK_API_KEY`, `ZHIPU_API_KEY`, `KIMI_API_KEY`,
-`OPENAI_API_KEY` (custom), opcionalmente `DEEPSEEK_BASE_URL`.
+`OPENAI_API_KEY` (custom), `DASHSCOPE_API_KEY` (Token Plan), opcionalmente
+`DEEPSEEK_BASE_URL`.
+
+### Alibaba Token Plan (Qwen / DeepSeek / GLM no mesmo plano)
+
+O **Token Plan** da Alibaba é um endpoint compatível com OpenAI que serve
+Qwen, DeepSeek e GLM — útil quando a chave DeepSeek direta está no fim ou o
+plano Zhipu não tem créditos. Configuração pela GUI, sem depender de nada
+fora do toolkit:
+
+1. **⚙ Configurações → Provedores → Alibaba Token Plan**.
+2. Base URL padrão: `https://token-plan.maas.qwencloudapi.com/compatible-mode/v1`
+   (a do console do plano; editável — ex.: a variante regional
+   `https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1`).
+3. Cole a chave → **Salvar no cofre** → **Testar conexão** (lista os ids aceitos).
+4. Escolha um perfil `plan-*` no seletor de modelo:
+
+| Perfil | Id no plano | Uso | Desconto noturno* |
+|---|---|---|---|
+| `plan-deepseek-v4.1-flash` | `deepseek-v4.1-flash-1214` | bulk | 50% |
+| `plan-deepseek-v4-flash` | `deepseek-v4-flash-0731` | bulk (linhagem dos masters) | 50% |
+| `plan-deepseek-v4-pro` | `deepseek-v4-pro-0813` | qualidade | 50% |
+| `plan-qwen3.8-flash` | `qwen3.8-flash` | bulk alternativo | 40% |
+| `plan-qwen3.8-max` | `qwen3.8-max` | qualidade alternativo | 40% |
+| `plan-glm-5.4` | `glm-5.4` | qualidade alternativo | — |
+
+\*Conferir o horário e o fuso no painel do plano. Ids Qwen crus (`qwen3.7-plus`)
+caem no plano automaticamente; ids DeepSeek/GLM **sem** o prefixo `plan-` vão
+para o provedor direto. Perfis do plano enviam `enable_thinking: false`
+(modelos "Reasoning" cobram os tokens de raciocínio). `auto` do plano é um
+roteador — evite em lotes (o estilo pode variar entre strings).
+
+Sem GUI: `set DASHSCOPE_API_KEY=...` e
+`python w40k_preflight.py --test "Alibaba Token Plan"` testa a conexão e
+lista os modelos aceitos (a chave nunca é impressa).
 
 ### Modelos e cache (barato vs premium)
 

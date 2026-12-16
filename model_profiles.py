@@ -129,6 +129,67 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "max_tokens_batch": 18000,
         "role": "bulk",
     },
+    # ── Alibaba Token Plan (endpoint OpenAI-compatível do plano; o mesmo do Hermes) ──
+    # Chave do perfil = "plan-<nome>"; o id enviado à API vem do campo "model".
+    # Assim o MESMO id (ex.: deepseek-v4-pro) pode ir pela DeepSeek direta ou pelo plano.
+    # Catálogo do plano (2026-12): DeepSeek v4.1-flash/v4-pro/v4-flash, Qwen 3.8/3.7/3.6,
+    # GLM 5.4/5.3/5.2, "auto" (roteador). Descontos noturnos conforme o painel do plano.
+    # "enable_thinking": false — modelos "Reasoning" do plano pensam por padrão e cobram
+    # os tokens de raciocínio; para tradução em lote isso só custa.
+    "plan-deepseek-v4.1-flash": {
+        "provider": "Alibaba Token Plan",
+        "model": "deepseek-v4.1-flash-1214",
+        "url": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        "label": "Token Plan · DeepSeek V4.1 Flash (1214) — bulk, desconto noturno",
+        "batches": (100, 55, 16, 5), "workers": 6, "save_every": 10,
+        "max_tokens_batch": 18000, "role": "bulk", "thinking": False,
+        "extra_body": {"enable_thinking": False},
+    },
+    "plan-deepseek-v4-flash": {
+        "provider": "Alibaba Token Plan",
+        "model": "deepseek-v4-flash-0731",
+        "url": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        "label": "Token Plan · DeepSeek V4 Flash (0731) — mesma linhagem dos masters",
+        "batches": (100, 55, 16, 5), "workers": 6, "save_every": 10,
+        "max_tokens_batch": 18000, "role": "bulk", "thinking": False,
+        "extra_body": {"enable_thinking": False},
+    },
+    "plan-deepseek-v4-pro": {
+        "provider": "Alibaba Token Plan",
+        "model": "deepseek-v4-pro-0813",
+        "url": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        "label": "Token Plan · DeepSeek V4 Pro (0813) — qualidade, desconto noturno",
+        "batches": (60, 35, 12, 5), "workers": 3, "save_every": 8,
+        "max_tokens_batch": 16000, "role": "quality", "thinking": False,
+        "extra_body": {"enable_thinking": False},
+    },
+    "plan-qwen3.8-flash": {
+        "provider": "Alibaba Token Plan",
+        "model": "qwen3.8-flash",
+        "url": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        "label": "Token Plan · Qwen3.8-Flash — bulk alternativo",
+        "batches": (100, 55, 16, 5), "workers": 6, "save_every": 10,
+        "max_tokens_batch": 18000, "role": "bulk", "thinking": False,
+        "extra_body": {"enable_thinking": False},
+    },
+    "plan-qwen3.8-max": {
+        "provider": "Alibaba Token Plan",
+        "model": "qwen3.8-max",
+        "url": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        "label": "Token Plan · Qwen3.8-Max — qualidade alternativo",
+        "batches": (60, 35, 12, 5), "workers": 3, "save_every": 8,
+        "max_tokens_batch": 16000, "role": "quality", "thinking": False,
+        "extra_body": {"enable_thinking": False},
+    },
+    "plan-glm-5.4": {
+        "provider": "Alibaba Token Plan",
+        "model": "glm-5.4",
+        "url": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        "label": "Token Plan · GLM-5.4 — qualidade alternativo (sem desconto)",
+        "batches": (60, 35, 12, 5), "workers": 3, "save_every": 8,
+        "max_tokens_batch": 16000, "role": "quality", "thinking": False,
+        "extra_body": {"enable_thinking": False},
+    },
     "glm-4.5-flash": {
         "provider": "Zhipu GLM",
         "url": "https://open.bigmodel.cn/api/paas/v4",
@@ -218,6 +279,7 @@ DEFAULT_PROFILE: Dict[str, Any] = {
 PROVIDER_DEFAULT_MODEL = {
     "DeepSeek": "deepseek-v4-flash",
     "Zhipu GLM": "glm-4.7-flash",
+    "Alibaba Token Plan": "plan-deepseek-v4.1-flash",
     "Kimi (Coding)": "kimi-for-coding",
     "Kimi (Moonshot)": "kimi-for-coding",  # legacy name
     "Custom (OpenAI-compat)": "deepseek-v4-flash",
@@ -226,6 +288,7 @@ PROVIDER_DEFAULT_MODEL = {
 PROVIDER_URLS = {
     "DeepSeek": "https://api.deepseek.com",
     "Zhipu GLM": "https://open.bigmodel.cn/api/paas/v4",
+    "Alibaba Token Plan": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
     "Kimi (Coding)": "https://api.kimi.com/coding/v1",
     "Kimi (Moonshot)": "https://api.kimi.com/coding/v1",
     "Custom (OpenAI-compat)": "https://api.openai.com/v1",
@@ -268,6 +331,11 @@ def resolve_profile(model: str) -> Tuple[str, Dict[str, Any]]:
         return "kimi-for-coding-highspeed", dict(PROFILES["kimi-for-coding-highspeed"])
     if "kimi" in key and "coding" in key:
         return "kimi-for-coding", dict(PROFILES["kimi-for-coding"])
+    # Qwen só existe no plano: id cru "qwen*" → perfil do plano com esse id.
+    if "qwen" in key:
+        base = dict(PROFILES["plan-qwen3.8-max" if "max" in key else "plan-qwen3.8-flash"])
+        base["model"] = mid
+        return ("plan-qwen3.8-max" if "max" in key else "plan-qwen3.8-flash"), base
     return mid, dict(DEFAULT_PROFILE)
 
 

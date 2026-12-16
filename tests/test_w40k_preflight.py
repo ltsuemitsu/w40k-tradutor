@@ -341,6 +341,55 @@ class TestCredentials(TempDirCase):
         env = pf.subprocess_env("modelo-desconhecido", "k3")
         self.assertIn("DEEPSEEK_BASE_URL", env)
 
+    def test_alibaba_token_plan_provider(self):
+        """O plano Qwen do PO: slot próprio no cofre, env DASHSCOPE e a base
+        URL do plano (a mesma que o Hermes usa) injetada no engine."""
+        self.assertEqual(pf.provider_key_name("Alibaba Token Plan"),
+                         "api_key_alibaba")
+        self.assertIn("DASHSCOPE_API_KEY", pf.ENV_KEY_VARS)
+        env = pf.subprocess_env("plan-deepseek-v4.1-flash", "qk")
+        self.assertEqual(env["DASHSCOPE_API_KEY"], "qk")
+        self.assertEqual(env["DEEPSEEK_BASE_URL"],
+                         "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1")
+
+    def test_cli_list_models_and_no_key(self):
+        """CLI sem GUI: lista os ids do plano; sem chave sai com 2 e não imprime nada."""
+        import io
+        import json
+        import contextlib
+        import urllib.request
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return json.dumps({"data": [{"id": "glm-5.4"}, {"id": "deepseek-v4.1-flash-1214"}]}).encode()
+
+        orig = urllib.request.urlopen
+        urllib.request.urlopen = lambda req, timeout=0: _Resp()
+        try:
+            ok, text = pf.cli_list_models("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1", "k")
+        finally:
+            urllib.request.urlopen = orig
+        self.assertTrue(ok)
+        self.assertEqual(text.splitlines(), ["deepseek-v4.1-flash-1214", "glm-5.4"])
+        # sem chave: resolve_api_key não acha nada → exit 2
+        orig_resolve = pf.resolve_api_key
+        orig_argv = sys.argv
+        pf.resolve_api_key = lambda provider, typed="": ("", "")
+        sys.argv = ["w40k_preflight.py", "--test", "Alibaba Token Plan"]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = pf._cli()
+        finally:
+            pf.resolve_api_key = orig_resolve
+            sys.argv = orig_argv
+        self.assertEqual(rc, 2)
+
 
 class TestResolveGlossaryPath(TempDirCase):
     def test_prefers_repo_root(self):

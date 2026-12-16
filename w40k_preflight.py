@@ -679,11 +679,12 @@ PROVIDER_KEY_NAMES = {
     "Kimi (Moonshot)": "api_key_kimi",
     "Custom (OpenAI-compat)": "api_key_custom",
     "Custom": "api_key_custom",
+    "Alibaba Token Plan": "api_key_alibaba",
 }
 
 ENV_KEY_VARS = (
     "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ZHIPU_API_KEY",
-    "KIMI_API_KEY", "MOONSHOT_API_KEY",
+    "KIMI_API_KEY", "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY",
 )
 
 
@@ -821,7 +822,7 @@ def subprocess_env(model: str, key: str,
     env = os.environ.copy()
     if key:
         for var in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ZHIPU_API_KEY",
-                    "KIMI_API_KEY", "MOONSHOT_API_KEY"):
+                    "KIMI_API_KEY", "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY"):
             env[var] = key
     if not base_url and _HAVE_PROFILES:
         _rid, prof = _settings.resolve_effective_profile(model)
@@ -975,3 +976,53 @@ def write_prescan_cache(input_path: Path, glossary_path: Optional[Path],
     tmp.replace(out_path)
     return {"PRESERVED": len(preserved), "SKIP": len(skip),
             "EULA": len(eula)}
+
+
+def cli_list_models(base_url: str, api_key: str, timeout: float = 10.0) -> Tuple[bool, str]:
+    """GET {base_url}/models → (ok, texto). Lista os ids que o plano/provedor aceita."""
+    import json as _json
+    import urllib.error
+    import urllib.request
+
+    base = (base_url or "").strip().rstrip("/")
+    req = urllib.request.Request(f"{base}/models", headers={
+        "Accept": "application/json", "Authorization": f"Bearer {api_key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = _json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        return False, f"HTTP {exc.code}: {_http_error_detail(exc)}"
+    except (urllib.error.URLError, OSError) as exc:
+        return False, f"falha de conexão ({exc})"
+    ids = sorted(str(m.get("id")) for m in (data.get("data") or []) if isinstance(m, dict))
+    return True, "\n".join(ids) if ids else "(o endpoint não listou modelos)"
+
+
+def _cli() -> int:
+    """Uso sem GUI: ``python w40k_preflight.py --test "Alibaba Token Plan"``.
+
+    Resolve a chave no cofre do Windows/ambiente (nunca a imprime), testa a
+    conexão e lista os ids de modelo que o provedor aceita.
+    """
+    import argparse
+    import w40k_settings as st
+
+    ap = argparse.ArgumentParser(description="Testa um provedor e lista seus modelos (sem GUI).")
+    ap.add_argument("--test", metavar="PROVEDOR", required=True,
+                    help='nome do provedor, ex.: "Alibaba Token Plan", "DeepSeek"')
+    ap.add_argument("--url", default="", help="base URL alternativa (senão a das Configurações)")
+    args = ap.parse_args()
+    url = (args.url or st.provider_base_url(args.test)).strip()
+    key, source = resolve_api_key(args.test)
+    print(f"Provedor: {args.test}\nBase URL: {url}\nChave: {'encontrada (' + source + ')' if key else 'NENHUMA — cole na GUI (Configurações → Provedores) ou exporte a variável de ambiente'}")
+    if not url or not key:
+        return 2
+    ok, msg = test_connection(url, key)
+    print(("✔ " if ok else "✘ ") + msg)
+    ok2, models = cli_list_models(url, key)
+    print("Modelos aceitos:" if ok2 else "Lista de modelos:", models)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli())
