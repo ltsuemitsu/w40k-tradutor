@@ -1004,6 +1004,9 @@ class TranslationEngine:
         self.temperature = temperature
         self.api_key = api_key or os.getenv("DEEPSEEK_API_KEY")
         self.base_url = base_url or os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+        # Qwen (modo compatível da Alibaba) pensa por padrão e cobra os tokens
+        # de raciocínio; para tradução em lote o raciocínio só custa — desliga.
+        self._extra_body = {"enable_thinking": False} if "aliyuncs.com" in self.base_url else None
         self._client = None
         self._ensure_client()
 
@@ -1031,12 +1034,15 @@ class TranslationEngine:
         
         for attempt in range(DEFAULT_MAX_RETRIES):
             try:
-                resp = self._client.chat.completions.create(
+                kwargs = dict(
                     model=self.model,
                     messages=[{"role":"system","content":system_prompt},{"role":"user","content":user}],
                     temperature=self.temperature,
-                    response_format={"type":"json_object"}
+                    response_format={"type":"json_object"},
                 )
+                if self._extra_body:
+                    kwargs["extra_body"] = self._extra_body
+                resp = self._client.chat.completions.create(**kwargs)
                 content = resp.choices[0].message.content or ""
                 content = content.strip().removeprefix('```json').removeprefix('```').removesuffix('```').strip()
                 parsed = json.loads(content)
@@ -1098,12 +1104,15 @@ class TranslationEngine:
 
         for attempt in range(2):
             try:
-                resp = self._client.chat.completions.create(
+                kwargs = dict(
                     model=self.model,
                     messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                     temperature=0.1,
-                    response_format={"type": "json_object"}
+                    response_format={"type": "json_object"},
                 )
+                if self._extra_body:
+                    kwargs["extra_body"] = self._extra_body
+                resp = self._client.chat.completions.create(**kwargs)
                 content = resp.choices[0].message.content or ""
                 content = content.strip().removeprefix('```json').removeprefix('```').removesuffix('```').strip()
                 logger.debug(f"[AUTO-EXTRACT] Raw LLM response: {content[:500]}")

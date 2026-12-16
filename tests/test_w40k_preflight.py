@@ -341,6 +341,17 @@ class TestCredentials(TempDirCase):
         env = pf.subprocess_env("modelo-desconhecido", "k3")
         self.assertIn("DEEPSEEK_BASE_URL", env)
 
+    def test_alibaba_token_plan_provider(self):
+        """O plano Qwen do PO: slot próprio no cofre, env DASHSCOPE e a base
+        URL do plano (a mesma que o Hermes usa) injetada no engine."""
+        self.assertEqual(pf.provider_key_name("Alibaba Token Plan"),
+                         "api_key_alibaba")
+        self.assertIn("DASHSCOPE_API_KEY", pf.ENV_KEY_VARS)
+        env = pf.subprocess_env("qwen-plus", "qk")
+        self.assertEqual(env["DASHSCOPE_API_KEY"], "qk")
+        self.assertEqual(env["DEEPSEEK_BASE_URL"],
+                         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1")
+
 
 class TestResolveGlossaryPath(TempDirCase):
     def test_prefers_repo_root(self):

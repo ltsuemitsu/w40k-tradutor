@@ -32,6 +32,28 @@ class TestModelProfiles(unittest.TestCase):
         mid, p = resolve_profile("kimi-for-coding")
         self.assertIn("kimi.com/coding", p["url"])
 
+    def test_qwen_token_plan(self):
+        """Perfis Qwen: id verificado do plano, heurística por substring e
+        pensamento desligado (o modo compatível cobra o raciocínio)."""
+        mid, p = resolve_profile("qwen3.8-max-0902")
+        self.assertEqual((mid, p["provider"], p["role"]),
+                         ("qwen3.8-max-0902", "Alibaba Token Plan", "quality"))
+        self.assertIn("aliyuncs.com/compatible-mode/v1", p["url"])
+        self.assertIs(p["thinking"], False)
+        self.assertEqual(resolve_profile("qwen3-max-latest")[0], "qwen3.8-max-0902")
+        self.assertEqual(resolve_profile("qwen-flash-2026")[0], "qwen-flash")
+        self.assertEqual(resolve_profile("qwen-plus-latest")[0], "qwen-plus")
+        self.assertEqual(recommended_workers("qwen-plus"), 6)
+
+    def test_qwen_disables_thinking_extra_body(self):
+        import tradutor
+        eng = tradutor.TranslationEngine(model="qwen-plus", api_key="k",
+                                         base_url="https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1")
+        self.assertEqual(eng._extra_body, {"enable_thinking": False})
+        eng2 = tradutor.TranslationEngine(model="deepseek-v4-flash", api_key="k",
+                                          base_url="https://api.deepseek.com")
+        self.assertIsNone(eng2._extra_body)
+
     def test_summary_nonempty(self):
         self.assertIn("workers=", profile_summary("deepseek-v4-flash"))
 

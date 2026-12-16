@@ -129,6 +129,41 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "max_tokens_batch": 18000,
         "role": "bulk",
     },
+    # ── Alibaba Token Plan (Qwen, OpenAI-compatível; o mesmo plano do Hermes) ──
+    # Ids válidos no plano: confirmar via GET /models (aba Provedores).
+    "qwen3.8-max-0902": {
+        "provider": "Alibaba Token Plan",
+        "url": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        "label": "Qwen3.8-Max — qualidade (sugestão de glossário, linhas difíceis)",
+        "batches": (60, 35, 12, 5),
+        "workers": 3,
+        "save_every": 8,
+        "max_tokens_batch": 16000,
+        "role": "quality",
+        "thinking": False,
+    },
+    "qwen-plus": {
+        "provider": "Alibaba Token Plan",
+        "url": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        "label": "Qwen-Plus — bulk equilibrado no Token Plan",
+        "batches": (100, 55, 16, 5),
+        "workers": 6,
+        "save_every": 10,
+        "max_tokens_batch": 18000,
+        "role": "bulk",
+        "thinking": False,
+    },
+    "qwen-flash": {
+        "provider": "Alibaba Token Plan",
+        "url": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+        "label": "Qwen-Flash — bulk barato no Token Plan",
+        "batches": (100, 55, 16, 5),
+        "workers": 6,
+        "save_every": 10,
+        "max_tokens_batch": 18000,
+        "role": "bulk",
+        "thinking": False,
+    },
     "glm-4.5-flash": {
         "provider": "Zhipu GLM",
         "url": "https://open.bigmodel.cn/api/paas/v4",
@@ -218,6 +253,7 @@ DEFAULT_PROFILE: Dict[str, Any] = {
 PROVIDER_DEFAULT_MODEL = {
     "DeepSeek": "deepseek-v4-flash",
     "Zhipu GLM": "glm-4.7-flash",
+    "Alibaba Token Plan": "qwen-plus",
     "Kimi (Coding)": "kimi-for-coding",
     "Kimi (Moonshot)": "kimi-for-coding",  # legacy name
     "Custom (OpenAI-compat)": "deepseek-v4-flash",
@@ -226,6 +262,7 @@ PROVIDER_DEFAULT_MODEL = {
 PROVIDER_URLS = {
     "DeepSeek": "https://api.deepseek.com",
     "Zhipu GLM": "https://open.bigmodel.cn/api/paas/v4",
+    "Alibaba Token Plan": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
     "Kimi (Coding)": "https://api.kimi.com/coding/v1",
     "Kimi (Moonshot)": "https://api.kimi.com/coding/v1",
     "Custom (OpenAI-compat)": "https://api.openai.com/v1",
@@ -268,6 +305,12 @@ def resolve_profile(model: str) -> Tuple[str, Dict[str, Any]]:
         return "kimi-for-coding-highspeed", dict(PROFILES["kimi-for-coding-highspeed"])
     if "kimi" in key and "coding" in key:
         return "kimi-for-coding", dict(PROFILES["kimi-for-coding"])
+    if "qwen" in key and ("max" in key or "3.8" in key):
+        return "qwen3.8-max-0902", dict(PROFILES["qwen3.8-max-0902"])
+    if "qwen" in key and "flash" in key:
+        return "qwen-flash", dict(PROFILES["qwen-flash"])
+    if "qwen" in key:
+        return "qwen-plus", dict(PROFILES["qwen-plus"])
     return mid, dict(DEFAULT_PROFILE)
 
 

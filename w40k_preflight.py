@@ -679,11 +679,12 @@ PROVIDER_KEY_NAMES = {
     "Kimi (Moonshot)": "api_key_kimi",
     "Custom (OpenAI-compat)": "api_key_custom",
     "Custom": "api_key_custom",
+    "Alibaba Token Plan": "api_key_alibaba",
 }
 
 ENV_KEY_VARS = (
     "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ZHIPU_API_KEY",
-    "KIMI_API_KEY", "MOONSHOT_API_KEY",
+    "KIMI_API_KEY", "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY",
 )
 
 
@@ -821,7 +822,7 @@ def subprocess_env(model: str, key: str,
     env = os.environ.copy()
     if key:
         for var in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ZHIPU_API_KEY",
-                    "KIMI_API_KEY", "MOONSHOT_API_KEY"):
+                    "KIMI_API_KEY", "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY"):
             env[var] = key
     if not base_url and _HAVE_PROFILES:
         _rid, prof = _settings.resolve_effective_profile(model)
