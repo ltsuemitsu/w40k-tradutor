@@ -1009,7 +1009,7 @@ class TranslationEngine:
         if extra_body is not None:
             self._extra_body = extra_body
         else:
-            self._extra_body = {"enable_thinking": False} if "aliyuncs.com" in self.base_url else None
+            self._extra_body = {"enable_thinking": False} if ("aliyuncs.com" in self.base_url or "qwencloudapi.com" in self.base_url) else None
         self._client = None
         self._ensure_client()
 

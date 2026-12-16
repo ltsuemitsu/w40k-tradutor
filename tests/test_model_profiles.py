@@ -38,7 +38,7 @@ class TestModelProfiles(unittest.TestCase):
         mid, p = resolve_profile("plan-deepseek-v4.1-flash")
         self.assertEqual((mid, p["model"], p["provider"], p["role"]),
                          ("plan-deepseek-v4.1-flash", "deepseek-v4.1-flash-1214", "Alibaba Token Plan", "bulk"))
-        self.assertIn("aliyuncs.com/compatible-mode/v1", p["url"])
+        self.assertIn("qwencloudapi.com/compatible-mode/v1", p["url"])
         self.assertEqual(p["extra_body"], {"enable_thinking": False})
         self.assertEqual(resolve_profile("plan-deepseek-v4-pro")[1]["model"], "deepseek-v4-pro-0813")
         self.assertEqual(resolve_profile("plan-qwen3.8-max")[1]["model"], "qwen3.8-max")
@@ -50,7 +50,7 @@ class TestModelProfiles(unittest.TestCase):
 
     def test_token_plan_disables_thinking_extra_body(self):
         import tradutor
-        url = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+        url = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
         eng = tradutor.TranslationEngine(model="deepseek-v4.1-flash-1214", api_key="k", base_url=url)
         self.assertEqual(eng._extra_body, {"enable_thinking": False})
         eng = tradutor.TranslationEngine(model="deepseek-v4.1-flash-1214", api_key="k", base_url=url,
