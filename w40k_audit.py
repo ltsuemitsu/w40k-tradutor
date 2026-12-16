@@ -772,6 +772,143 @@ def _strip_tags(text: str) -> str:
     return _TAG_BODY_RE.sub(" ", text)
 
 
+# --- Compostos Tech-X que não são Tech-Priest (PO 2026-12-16, opção A) -------
+# Títulos/cargos ficam em EN como Tech-Priest; conceitos descritivos vão em
+# PT completo. Chave = 2ª parte do híbrido (minúscula) → (forma, gênero).
+_TECH_COMPOUND_RE = re.compile(r"\b(?:Tech|Tecnologia)-([A-Za-zà-ÿ]+)\b", re.IGNORECASE)
+_TECH_COMPOUNDS: Dict[str, Tuple[str, str]] = {
+    "irmão": ("Tech-Brother", "m"), "irmãos": ("Tech-Brethren", "mp"),
+    "irmã": ("Tech-Sister", "f"), "companheiro": ("Tech-Comrade", "m"),
+    "companheiros": ("Tech-Comrades", "mp"), "adepto": ("Tech-Adept", "m"),
+    "adeptos": ("Tech-Adepts", "mp"), "purgadores": ("Tech-Purgator", "m"),
+    "ordinador": ("Tech-Ordinator", "m"), "interrogador": ("Tech-Interrogator", "m"),
+    "núncio": ("Tech-Nuncio", "m"), "sacerdócio": ("Tech-Priesthood", "m"),
+    "heresia": ("heresia tecnológica", "f"), "heresias": ("heresias tecnológicas", "fp"),
+    "hereges": ("hereges tecnológicos", "mp"), "herética": ("tecnologicamente herética", ""),
+    "praga": ("praga tecnológica", "f"), "blight": ("praga tecnológica", "f"),
+    "leprosy": ("lepra tecnológica", "f"), "xamã": ("xamã tecnológico", "m"),
+    "catedral": ("catedral tecnológica", "f"), "clero": ("clero tecnológico", "m"),
+    "mutações": ("mutações tecnológicas", "fp"), "corrupção": ("corrupção tecnológica", "f"),
+    "sabotage": ("sabotagem tecnológica", "f"), "splicing": ("splice tecnológico", "m"),
+    "rituals": ("rituais tecnológicos", "mp"), "litanies": ("ladainhas tecnológicas", "fp"),
+    "commands": ("comandos tecnológicos", "mp"), "serviço": ("serviço tecnológico", "m"),
+    "station": ("estação tecnológica", "f"), "relic": ("relíquia tecnológica", "f"),
+    "phenomenon": ("fenômeno tecnológico", "m"), "unidade": ("unidade tecnológica", "f"),
+    "guards": ("guardas técnicos", "mp"),
+}
+
+
+def _regender_article(art_form: str, g: str) -> str:
+    """Artigo/contração acompanha o gênero do termo que vem a seguir
+    ("a Tech-Interrogador" → "o Tech-Interrogador"). Recebe só a forma."""
+    import tradutor
+    low = art_form.lower()
+    cap = art_form[0].isupper()
+    if not g:
+        art = low
+    elif low in ("um", "uma"):
+        art = "um" if g in ("m", "mp") else "uma"
+    elif low in ("o", "a", "os", "as"):
+        art = tradutor._ARTICLES.get(g, "o")
+    else:
+        art = tradutor._contract(low, tradutor._ARTICLES.get(g, "o"))
+    return (art.capitalize() if cap else art) + " "
+
+
+def _art_forms_pattern(forms: Tuple[str, ...]) -> "re.Pattern[str]":
+    return re.compile(
+        r"(?<![\wÀ-ÿ])((?:do|da|dos|das|no|na|nos|nas|ao|aos|à|às|pelo|pela|pelos|pelas|um|uma|o|a|os|as)\s+)"
+        r"(" + "|".join(re.escape(f) for f in forms) + r")(?![\wÀ-ÿ])", re.IGNORECASE)
+
+
+_FORMS_SORTED = tuple(sorted({f for f, g in _TECH_COMPOUNDS.values() if g}, key=len, reverse=True))
+_THE_BEFORE_ADJ_RE = re.compile(r"\bthe\s+(?=tech-herética\b)", re.IGNORECASE)
+_ART_FORMS_RE = _art_forms_pattern(_FORMS_SORTED)
+_FORMS_GENDERS = {f.lower(): g for f, g in _TECH_COMPOUNDS.values() if g}
+
+
+def _fix_compounds_text(text: str, pt_genders: Dict[str, str],
+                        forms_pattern: Optional["re.Pattern[str]"]) -> str:
+    import tradutor
+    out, pos = [], 0
+    for m in _TAG_BODY_RE.finditer(text or ""):
+        out.append(_fix_compounds_seg((text or "")[pos:m.start()], pt_genders, forms_pattern))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_fix_compounds_seg((text or "")[pos:], pt_genders, forms_pattern))
+    return "".join(out)
+
+
+def _fix_compounds_seg(seg: str, pt_genders: Dict[str, str],
+                       forms_pattern: Optional["re.Pattern[str]"]) -> str:
+    import tradutor
+
+    def repl(m: "re.Match[str]") -> str:
+        form = _TECH_COMPOUNDS.get(m.group(1).lower())
+        if form is None:
+            return m.group(0)                       # Tech-Priest, Tech-Use…: já certo
+        new = form[0]
+        if not new.startswith("Tech-") and tradutor._at_sentence_start(seg, m.start()):
+            new = new[0].upper() + new[1:]       # conceito PT: maiúscula só no início da frase
+        return new
+
+    # adjetivo ("natureza the tech-herética"): o "the" some antes do mapeamento
+    seg = _THE_BEFORE_ADJ_RE.sub("", seg)
+
+    # 1) troca o composto; 2) "the"/contração antes da nova forma; 3) artigo
+    #    PT que já estava ali acompanha o gênero ("a Tech-Interrogador" → "o")
+    out = _TECH_COMPOUND_RE.sub(repl, seg)
+    if forms_pattern is None:
+        return out
+    out = tradutor.fix_articles_before_terms(out, forms_pattern, pt_genders)
+    return _ART_FORMS_RE.sub(
+        lambda m: _regender_article(m.group(1).strip(), pt_genders.get(m.group(2).lower(), "")) + m.group(2),
+        out)
+
+
+def repair_tech_compounds(project: wp.Project, track: str,
+                          dry_run: bool = False) -> Dict[str, Any]:
+    """Compostos ``Tech-X`` que não são Tech-Priest (PO 2026-12-16, opção A):
+    títulos em EN (``Tech-Brother``, ``Tech-Adept``…), conceitos em PT
+    completo ("heresia tecnológica", "xamã tecnológico"). Nunca toca
+    ``{...}``; idempotente; gravação com backup."""
+    import tradutor
+    output = project.track_path(track)
+    if output is None or not output.is_file():
+        raise wp.ProjectError(f"Nenhum master registrado para a trilha {track}.")
+    forms = _FORMS_SORTED
+    forms_pattern = tradutor._terms_pattern(forms)
+    pt_genders = dict(_FORMS_GENDERS)
+    data = wp.load_localization(output)
+    changed = 0
+    counts: Dict[str, int] = {}
+    examples: List[Tuple[str, str, str]] = []
+    for uuid, entry in data["strings"].items():
+        if not isinstance(entry, dict) or entry.get("_skipped") or entry.get("_preserved"):
+            continue
+        old = entry.get("Text") or ""
+        new = _fix_compounds_text(old, pt_genders, forms_pattern)
+        if new == old:
+            continue
+        for m in _TECH_COMPOUND_RE.finditer(_strip_tags(old)):
+            k = m.group(1).lower()
+            if k in _TECH_COMPOUNDS:
+                counts[k] = counts.get(k, 0) + 1
+        if _TAG_BODY_RE.findall(new) != _TAG_BODY_RE.findall(old):
+            raise RuntimeError(f"Reparo de compostos mexeu em tag na string {uuid}")
+        changed += 1
+        if len(examples) < 8:
+            examples.append((uuid, old[:120], new[:120]))
+        if not dry_run:
+            entry["Text"] = new
+    backup = None
+    if changed and not dry_run:
+        backup = project._backup_existing(output, "compounds")
+        _atomic_write_json(data, output)
+    return {"changed": changed, "backup": backup, "dry_run": dry_run,
+            "examples": examples, "counts": counts}
+
+
 _BULLET_START_RE = re.compile(r"(?:[\\/][nN]|[:\[\-]|\{[^{}]*\})\s*$")
 
 

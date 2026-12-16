@@ -300,6 +300,34 @@ class TestAuditCategories(TempDirCase):
         for s in ("Anais de O Império", "Os lábios do O Arqui-Militante", "que O Imortal"):
             self.assertEqual(f(f(s)), f(s))
 
+    def test_fix_tech_compounds(self):
+        """Opção A do PO: títulos em EN (como Tech-Priest), conceitos em PT
+        completo; artigo acompanha o gênero; Tech-Priest/Tech-Use intactos."""
+        import tradutor
+        fp = tradutor._terms_pattern(au._FORMS_SORTED)
+        g = dict(au._FORMS_GENDERS)
+
+        def f(s):
+            return au._fix_compounds_text(s, g, fp)
+
+        self.assertEqual(f("A Tecnologia-Interrogador Brasswhisper"), "O Tech-Interrogator Brasswhisper")
+        self.assertEqual(f('"Tech-companheiro, você precisa"'), '"Tech-Comrade, você precisa"')
+        self.assertEqual(f("os tech-irmãos, pois"), "os Tech-Brethren, pois")
+        self.assertEqual(f("da Tecnologia-Adeptos"), "dos Tech-Adepts")
+        self.assertEqual(f("é a Tecnologia-heresia que destruiu"), "é a heresia tecnológica que destruiu")
+        self.assertEqual(f("Tecnologia-heresia é ruim."), "Heresia tecnológica é ruim.")
+        self.assertEqual(f("O The tech-xamã ergue"), "O xamã tecnológico ergue")
+        self.assertEqual(f("de the tech-catedral"), "da catedral tecnológica")
+        self.assertEqual(f("A Tecnologia-xamã ergue"), "O xamã tecnológico ergue")
+        self.assertEqual(f("natureza the tech-herética"), "natureza tecnologicamente herética")
+        self.assertEqual(f("O Tech-Priest usa Tech-Use."), "O Tech-Priest usa Tech-Use.")
+        self.assertEqual(f("{g|Encyclopedia:Tech-Sacerdote} o Tech-Adepto"), "{g|Encyclopedia:Tech-Sacerdote} o Tech-Adept")
+        master = make_loc(self.project.output_path(wp.TRACK_PRESERVED), {"u-1": "O tech-irmão sorri."})
+        res = au.repair_tech_compounds(self.project, wp.TRACK_PRESERVED)
+        self.assertEqual((res["changed"], res["counts"]), (1, {"irmão": 1}))
+        self.assertEqual(json.loads(master.read_text(encoding="utf-8"))["strings"]["u-1"]["Text"], "O Tech-Brother sorri.")
+        self.assertEqual(au.repair_tech_compounds(self.project, wp.TRACK_PRESERVED)["changed"], 0)
+
     def test_audit_flags_cap_article_in_full(self):
         """Completa: 'de O Império' no meio da frase é Suspeita
         (artigo_maiusculo); início de frase, quebra \n e rótulo 'X:' não."""
