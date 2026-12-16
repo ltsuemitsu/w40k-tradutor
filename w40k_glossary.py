@@ -32,6 +32,9 @@ ENTRY_FIELDS = (
 )
 CONFIDENCES = ("low", "medium", "high")
 DEFAULT_CATEGORY = "mod"
+# Gênero explícito de um termo (artigo na Preservada): masculino/feminino,
+# singular/plural. Deve ficar igual a tradutor._GENDER_KEYS.
+GENDERS = ("m", "f", "mp", "fp")
 
 SOURCE_AUTO_BUILD = "auto_build"
 SOURCE_AUTO_BUILD_LLM = "auto_build_llm"
@@ -148,7 +151,7 @@ def normalize_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         usage = int(entry.get("usage_count") or 0)
     except (TypeError, ValueError):
         usage = 0
-    return {
+    out = {
         "term_english": en,
         "term_translated": pt,
         "category": str(entry.get("category") or DEFAULT_CATEGORY).strip()
@@ -162,6 +165,13 @@ def normalize_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         "created_at": str(entry.get("created_at")
                           or datetime.now().isoformat()),
     }
+    # Gênero explícito (m/f/mp/fp) para o artigo na Preservada ("as Children
+    # of Asuryan"); sem ele o motor adivinha pela tradução. Só entra se válido
+    # — qualquer edição na GUI precisa preservar a chave.
+    gender = str(entry.get("gender") or "").strip().lower()
+    if gender in GENDERS:
+        out["gender"] = gender
+    return out
 
 
 def validate_entry(entry: Dict[str, Any]) -> List[str]:

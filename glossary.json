@@ -1,8 +1,8 @@
 {
   "metadata": {
     "version": "2.1",
-    "updated_at": "2026-12-16T08:32:46.432788",
-    "total_terms": 2741,
+    "updated_at": "2026-12-16T08:53:45.205991",
+    "total_terms": 2744,
     "name": "Rogue Trader",
     "game": "rogue_trader",
     "game_version": null,
@@ -29715,7 +29715,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681642"
+      "created_at": "2026-12-16T08:21:22.681642",
+      "gender": "m"
     },
     {
       "term_english": "Emperor",
@@ -29727,7 +29728,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681673"
+      "created_at": "2026-12-16T08:21:22.681673",
+      "gender": "m"
     },
     {
       "term_english": "Imperium",
@@ -29739,7 +29741,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681677"
+      "created_at": "2026-12-16T08:21:22.681677",
+      "gender": "m"
     },
     {
       "term_english": "Lord Captain",
@@ -29751,7 +29754,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681682"
+      "created_at": "2026-12-16T08:21:22.681682",
+      "gender": "m"
     },
     {
       "term_english": "Omnissiah",
@@ -29763,7 +29767,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681684"
+      "created_at": "2026-12-16T08:21:22.681684",
+      "gender": "m"
     },
     {
       "term_english": "God-Emperor",
@@ -29775,7 +29780,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681686"
+      "created_at": "2026-12-16T08:21:22.681686",
+      "gender": "m"
     },
     {
       "term_english": "Expanse",
@@ -29787,7 +29793,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681688"
+      "created_at": "2026-12-16T08:21:22.681688",
+      "gender": "f"
     },
     {
       "term_english": "Drukhari",
@@ -29799,7 +29806,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681690"
+      "created_at": "2026-12-16T08:21:22.681690",
+      "gender": "m"
     },
     {
       "term_english": "Inquisition",
@@ -29811,7 +29819,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681693"
+      "created_at": "2026-12-16T08:21:22.681693",
+      "gender": "f"
     },
     {
       "term_english": "Undying One",
@@ -29823,7 +29832,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681696"
+      "created_at": "2026-12-16T08:21:22.681696",
+      "gender": "m"
     },
     {
       "term_english": "Aeldari",
@@ -29835,7 +29845,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681698"
+      "created_at": "2026-12-16T08:21:22.681698",
+      "gender": "m"
     },
     {
       "term_english": "Adeptus Mechanicus",
@@ -29847,7 +29858,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681700"
+      "created_at": "2026-12-16T08:21:22.681700",
+      "gender": "m"
     },
     {
       "term_english": "Navigator",
@@ -29859,7 +29871,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681702"
+      "created_at": "2026-12-16T08:21:22.681702",
+      "gender": "m"
     },
     {
       "term_english": "Haemonculus",
@@ -29871,7 +29884,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681704"
+      "created_at": "2026-12-16T08:21:22.681704",
+      "gender": "m"
     },
     {
       "term_english": "Bloodspun Web",
@@ -29883,7 +29897,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681706"
+      "created_at": "2026-12-16T08:21:22.681706",
+      "gender": "f"
     },
     {
       "term_english": "Domin",
@@ -29895,7 +29910,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681708"
+      "created_at": "2026-12-16T08:21:22.681708",
+      "gender": "m"
     },
     {
       "term_english": "Lord Inquisitor",
@@ -29907,7 +29923,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681711"
+      "created_at": "2026-12-16T08:21:22.681711",
+      "gender": "m"
     },
     {
       "term_english": "Tech-Priest",
@@ -29919,7 +29936,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681713"
+      "created_at": "2026-12-16T08:21:22.681713",
+      "gender": "m"
     },
     {
       "term_english": "Adeptus Arbites",
@@ -29944,7 +29962,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681718"
+      "created_at": "2026-12-16T08:21:22.681718",
+      "gender": "m"
     },
     {
       "term_english": "Warrant of Trade",
@@ -29956,7 +29975,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681720"
+      "created_at": "2026-12-16T08:21:22.681720",
+      "gender": "m"
     },
     {
       "term_english": "Seneschal",
@@ -29968,7 +29988,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681722"
+      "created_at": "2026-12-16T08:21:22.681722",
+      "gender": "m"
     },
     {
       "term_english": "Marshal",
@@ -29980,7 +30001,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681725"
+      "created_at": "2026-12-16T08:21:22.681725",
+      "gender": "m"
     },
     {
       "term_english": "Lady Navigator",
@@ -29992,7 +30014,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681727"
+      "created_at": "2026-12-16T08:21:22.681727",
+      "gender": "f"
     },
     {
       "term_english": "Vox Master",
@@ -30004,7 +30027,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681729"
+      "created_at": "2026-12-16T08:21:22.681729",
+      "gender": "m"
     },
     {
       "term_english": "Vizsier",
@@ -30016,7 +30040,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681731"
+      "created_at": "2026-12-16T08:21:22.681731",
+      "gender": "m"
     },
     {
       "term_english": "Interrogator",
@@ -30028,7 +30053,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681733"
+      "created_at": "2026-12-16T08:21:22.681733",
+      "gender": "m"
     },
     {
       "term_english": "Cognisance Fleet",
@@ -30040,7 +30066,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681735"
+      "created_at": "2026-12-16T08:21:22.681735",
+      "gender": "f"
     },
     {
       "term_english": "Undying Emperor",
@@ -30052,7 +30079,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681737"
+      "created_at": "2026-12-16T08:21:22.681737",
+      "gender": "m"
     },
     {
       "term_english": "Farseer",
@@ -30064,7 +30092,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681739"
+      "created_at": "2026-12-16T08:21:22.681739",
+      "gender": "m"
     },
     {
       "term_english": "Tenets",
@@ -30115,7 +30144,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681747"
+      "created_at": "2026-12-16T08:21:22.681747",
+      "gender": "m"
     },
     {
       "term_english": "Harlequin",
@@ -30127,7 +30157,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681748"
+      "created_at": "2026-12-16T08:21:22.681748",
+      "gender": "m"
     },
     {
       "term_english": "Proctor",
@@ -30139,7 +30170,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681750"
+      "created_at": "2026-12-16T08:21:22.681750",
+      "gender": "m"
     },
     {
       "term_english": "High Factotum",
@@ -30151,7 +30183,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681752"
+      "created_at": "2026-12-16T08:21:22.681752",
+      "gender": "m"
     },
     {
       "term_english": "Master-at-Arms",
@@ -30163,7 +30196,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681792"
+      "created_at": "2026-12-16T08:21:22.681792",
+      "gender": "m"
     },
     {
       "term_english": "Manipulus",
@@ -30175,7 +30209,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681794"
+      "created_at": "2026-12-16T08:21:22.681794",
+      "gender": "m"
     },
     {
       "term_english": "Archon",
@@ -30187,7 +30222,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681796"
+      "created_at": "2026-12-16T08:21:22.681796",
+      "gender": "m"
     },
     {
       "term_english": "Choirmaster",
@@ -30199,7 +30235,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681798"
+      "created_at": "2026-12-16T08:21:22.681798",
+      "gender": "m"
     },
     {
       "term_english": "Cult Mechanicus",
@@ -30211,7 +30248,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681800"
+      "created_at": "2026-12-16T08:21:22.681800",
+      "gender": "m"
     },
     {
       "term_english": "Vivisector",
@@ -30223,7 +30261,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681804"
+      "created_at": "2026-12-16T08:21:22.681804",
+      "gender": "m"
     },
     {
       "term_english": "Master Helmsman",
@@ -30235,7 +30274,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681805"
+      "created_at": "2026-12-16T08:21:22.681805",
+      "gender": "m"
     },
     {
       "term_english": "Factotum",
@@ -30247,7 +30287,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681807"
+      "created_at": "2026-12-16T08:21:22.681807",
+      "gender": "m"
     },
     {
       "term_english": "Emperor-Progenitor",
@@ -30259,7 +30300,8 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681809"
+      "created_at": "2026-12-16T08:21:22.681809",
+      "gender": "m"
     },
     {
       "term_english": "Final Order",
@@ -30271,7 +30313,47 @@
       "context": "",
       "confidence": "medium",
       "usage_count": 0,
-      "created_at": "2026-12-16T08:21:22.681811"
+      "created_at": "2026-12-16T08:21:22.681811",
+      "gender": "f"
+    },
+    {
+      "term_english": "Annals of the Imperium",
+      "term_translated": "Crônicas do Império",
+      "category": "proper_noun",
+      "preserve": true,
+      "inline": true,
+      "source": "PO 2026-12-16: 'Anais' → Crônicas/Registros (cacofonia)",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-16T08:50:05.154662",
+      "gender": "fp"
+    },
+    {
+      "term_english": "Annals of the Deeds of Glory and Fidelity of the von Valancius Dynasty",
+      "term_translated": "Crônicas dos Feitos de Glória e Fidelidade da Dinastia von Valancius",
+      "category": "proper_noun",
+      "preserve": true,
+      "inline": true,
+      "source": "PO 2026-12-16: 'Anais' → Crônicas/Registros (cacofonia)",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-16T08:50:05.154692",
+      "gender": "fp"
+    },
+    {
+      "term_english": "Logis Annals",
+      "term_translated": "Registros Logis",
+      "category": "proper_noun",
+      "preserve": true,
+      "inline": true,
+      "source": "PO 2026-12-16: 'Anais' → Crônicas/Registros (cacofonia)",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-16T08:50:05.154697",
+      "gender": "mp"
     }
   ]
 }

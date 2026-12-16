@@ -495,6 +495,26 @@ class TestRtGlossaryProperNouns(unittest.TestCase):
         self.assertEqual(terms["tech-priest"]["term_translated"], "Tech-Priest")
         self.assertEqual(terms["arch-militant"]["term_translated"], "Arqui-Militante")
 
+    def test_annals_avoids_anais(self):
+        # PO: "Anais" tem cacofonia → Crônicas / Registros
+        terms = self._terms()
+        self.assertEqual(terms["annals of the imperium"]["term_translated"], "Crônicas do Império")
+        self.assertEqual(terms["logis annals"]["term_translated"], "Registros Logis")
+        self.assertFalse([t for t in terms.values() if "Anais" in t["term_translated"]])
+
+    def test_normalize_entry_keeps_valid_gender(self):
+        g = gl.normalize_entry({"term_english": "X", "term_translated": "Crônicas",
+                                "gender": "fp"})["gender"]
+        self.assertEqual(g, "fp")
+        self.assertNotIn("gender", gl.normalize_entry({"term_english": "Y", "gender": "plural"}))
+
+    def test_the_inside_compound_term_is_untouched(self):
+        import tradutor
+        g = {"annals of the imperium": "fp", "imperium": "m"}
+        f = lambda s: tradutor.fix_articles_before_terms(
+            s, tradutor._terms_pattern(("Annals of the Imperium", "Imperium")), g)
+        self.assertEqual(f("Anais de the Annals of the Imperium"), "Anais das Annals of the Imperium")
+
     def test_fullize_of_delta_string(self):
         """O delta 1.7 nasce com artigo certo na Preservada e PT na Completa."""
         import tradutor
@@ -502,10 +522,10 @@ class TestRtGlossaryProperNouns(unittest.TestCase):
         self.assertTrue(sg.sanity()["ok"])
         pat = tradutor._terms_pattern(tuple(sg._preserve_terms_list))
         preserved = tradutor.fix_articles_before_terms(
-            "Anais de the Imperium, pelo Rogue Trader e the Arch-Militant.", pat)
-        self.assertEqual(preserved, "Anais do Imperium, pelo Rogue Trader e o Arch-Militant.")
+            "Registros de the Imperium, pelo Rogue Trader e the Arch-Militant.", pat)
+        self.assertEqual(preserved, "Registros do Imperium, pelo Rogue Trader e o Arch-Militant.")
         self.assertEqual(tradutor.fullize_text(preserved, sg.en_to_pt_map()),
-                         "Anais do Império, pelo Mercador Rogue e o Arqui-Militante.")
+                         "Registros do Império, pelo Mercador Rogue e o Arqui-Militante.")
 
 
 if __name__ == "__main__":

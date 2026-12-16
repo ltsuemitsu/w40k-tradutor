@@ -831,8 +831,14 @@ def fix_articles_before_terms(text: str,
     def seg(s: str) -> str:
         if not s:
             return s
+        # "the" dentro de termo composto ("Annals of the Imperium") é parte do
+        # termo travado — não recebe artigo próprio.
+        inner = ([(mm.start(), mm.end()) for mm in terms_pattern.finditer(s)]
+                 if terms_pattern is not None else [])
 
         def repl(m: re.Match) -> str:
+            if any(a <= m.start(2) < b for a, b in inner):
+                return m.group(0)
             after = s[m.end():]
             tm = terms_pattern.match(after) if terms_pattern is not None else None
             if tm is not None:
