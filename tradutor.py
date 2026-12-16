@@ -721,6 +721,88 @@ _PREP_CONTRACT = {
     "a": {"o": "ao", "a": "à", "os": "aos", "as": "às"},
     "por": {"o": "pelo", "a": "pela", "os": "pelos", "as": "pelas"},
 }
+# Forma já contraída (ou indefinite) → preposição de base. "do" + "a Inquisition"
+# → "da Inquisition": o gênero vem do termo, não do palpite do LLM.
+_FORM_BASE = {"do": "de", "da": "de", "dos": "de", "das": "de", "no": "em",
+              "na": "em", "nos": "em", "nas": "em", "ao": "a", "à": "a",
+              "aos": "a", "às": "a", "pelo": "por", "pela": "por",
+              "pelos": "por", "pelas": "por"}
+_FORMS_RE = ("do|da|dos|das|no|na|nos|nas|ao|aos|à|às|pelo|pela|pelos|pelas|"
+             "um|uma|de|em|por|o|os|as|a")
+_ART2_GENDER = {"o": "m", "a": "f", "os": "mp", "as": "fp"}
+
+
+def _contract(prep: str, art: str) -> str:
+    """Contração da preposição (simples ou já contraída) com o artigo certo."""
+    if prep in _PREP_CONTRACT:
+        return _PREP_CONTRACT[prep][art]
+    if prep in _FORM_BASE:
+        return _PREP_CONTRACT[_FORM_BASE[prep]][art]
+    return "um" if art in ("o", "os") else "uma"
+
+
+@lru_cache(maxsize=8)
+def _double_pattern(lookahead: str, cap_second: bool) -> "re.Pattern[str]":
+    """Artigo dobrado: "do o God-Emperor" (Preservada) ou "do O Império"
+    (Completa antiga, par "the X → O X")."""
+    second = "(O|A|Os|As)" if cap_second else "(o|a|os|as)"
+    return re.compile(r"(?<![\wÀ-ÿ])(" + _FORMS_RE + r")\s+" + second
+                      + r"\s+(?=" + lookahead + ")", re.IGNORECASE)
+
+
+def fix_double_articles(text: str, terms_pattern: Optional["re.Pattern[str]"],
+                        genders: Optional[Dict[str, str]] = None,
+                        cap_second: bool = False) -> str:
+    """Remove artigo dobrado e recontrai com o gênero do termo que segue:
+    "do o God-Emperor" → "do God-Emperor", "da Os Drukhari" → "dos Drukhari",
+    "o A Tech-Priest" → "o Tech-Priest", "dada a O Mercador Rogue" →
+    "dada ao Mercador Rogue". O primeiro elemento decide: artigo solto
+    (o/os/as, ou "A" maiúsculo) some; preposição ou contração recontrai;
+    "um/uma" acompanha o gênero. Nunca entra em ``{...}``. Idempotente."""
+    if not text:
+        return text
+    genders = ARTICLE_GENDERS if genders is None else genders
+    lookahead = r"[A-ZÀ-Ý][\w'’\-]*"
+    if terms_pattern is not None:
+        lookahead = "(?:" + terms_pattern.pattern + "|" + lookahead + ")"
+    rx = _double_pattern(lookahead, cap_second)
+
+    def seg(s: str) -> str:
+        if not s:
+            return s
+
+        def repl(m: re.Match) -> str:
+            first, second = m.group(1), m.group(2)
+            if cap_second != (second in {"O", "A", "Os", "As"}):
+                return m.group(0)
+            after = s[m.end():]
+            if re.match(r"(?:Ele|Ela|Eles|Elas|Vocês?|Voss[ao]s?|Este|Esta|Estes|Estas|Esse|Essa|Esses|Essas|Isto|Isso|Aquilo|Aquele|Aqueles|Aquela|Aquelas)\b", after):
+                return m.group(0)                     # "de a Ele": preposição, não artigo
+            tm = terms_pattern.match(after) if terms_pattern is not None else None
+            g = (genders.get(tm.group(0).lower(), _ART2_GENDER[second.lower()])
+                 if tm else _ART2_GENDER[second.lower()])
+            cap = first[0].isupper()
+            low = first.lower()
+            if low in ("o", "os", "as") or (low == "a" and cap):
+                art = _ARTICLES.get(g, "o")
+            elif low in ("um", "uma"):
+                art = "um" if g in ("m", "mp") else "uma"
+            else:
+                art = _contract(low, _ARTICLES.get(g, "o"))
+            return (art.capitalize() if cap else art) + " "
+
+        return rx.sub(repl, s)
+
+    if "{" not in text:
+        return seg(text)
+    out: List[str] = []
+    pos = 0
+    for m in _TAG_TOKEN_RE.finditer(text):
+        out.append(seg(text[pos:m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(seg(text[pos:]))
+    return "".join(out)
 
 
 def guess_gender_pt(term_pt: str) -> str:
@@ -823,9 +905,12 @@ def fix_articles_before_terms(text: str,
     lookahead = r"[A-Z][\w'’\-]*"
     if terms_pattern is not None:
         lookahead = "(?:" + terms_pattern.pattern + "|" + lookahead + ")"
-    # preposição opcional + "the" + espaço + lookahead (termo | nome próprio)
+    # preposição opcional (simples ou já contraída: "do the God-Emperor",
+    # "ao the Omnissiah" — o LLM mistura contração PT com artigo EN) + "the"
+    # + espaço + lookahead (termo | nome próprio)
     rx = re.compile(
-        r"(?:(?<![\wÀ-ÿ])(de|em|a|por)\s+)?\b(the)\s+(?=" + lookahead + r")",
+        r"(?:(?<![\wÀ-ÿ])(de|em|a|por|do|da|dos|das|no|na|nos|nas|ao|aos|à|às|"
+        r"pelo|pela|pelos|pelas|um|uma)\s+)?\b(the)\s+(?=" + lookahead + r")",
         re.IGNORECASE)
 
     def seg(s: str) -> str:
@@ -856,7 +941,7 @@ def fix_articles_before_terms(text: str,
                 return m.group(0)       # nome composto: mantém
             art = _ARTICLES.get(g, "o")
             if prep:
-                return _PREP_CONTRACT[prep][art] + " "
+                return _contract(prep, art) + " "
             return (art.capitalize() if the[0].isupper() else art) + " "
 
         return rx.sub(repl, s)
