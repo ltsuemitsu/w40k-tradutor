@@ -487,6 +487,16 @@ class TestArticleBeforeTerm(unittest.TestCase):
         self.assertEqual(f("{n}The Imperium é vasto."), "{n}O Imperium é vasto.")
         self.assertEqual(f("Sim. The Imperium é vasto."), "Sim. O Imperium é vasto.")
 
+    def test_the_after_other_pt_words(self):
+        # preposições sem contração e verbo: "the" vira artigo simples
+        g = {"lord captain": "m", "children of asuryan": "mp"}
+        f = lambda s: tradutor.fix_articles_before_terms(
+            s, self._pat("Lord Captain", "Children of Asuryan"), g)
+        self.assertEqual(f("Falar com the Lord Captain."), "Falar com o Lord Captain.")
+        self.assertEqual(f("Serve para the Lord Captain."), "Serve para o Lord Captain.")
+        self.assertEqual(f("Sem the Children of Asuryan."), "Sem os Children of Asuryan.")
+        self.assertEqual(f("vi the Lord Captain ontem"), "vi o Lord Captain ontem")
+
     def test_process_batch_applies_rule(self):
         # O LLM devolve "the Plasma Gun" (termo travado); o motor troca para "a Plasma Gun".
         text = "You fire the Plasma Gun."
