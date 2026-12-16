@@ -459,5 +459,54 @@ class TestMergeTermsIndexed(TempDirCase):
         self.assertEqual(data["terms"][0]["term_translated"], "Arma de Plasma")
 
 
+class TestRtGlossaryProperNouns(unittest.TestCase):
+    """Decisões do PO (dez/2026) sobre o glossário RT que acompanha o app:
+    nomes próprios travados com gênero, 'Rogue Trader' = 'Mercador Rogue',
+    'Tech-Priest' e 'Arch-Militant' → Arqui-Militante."""
+
+    def _terms(self):
+        path = Path(__file__).resolve().parent.parent / "glossary.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {t["term_english"].lower(): t for t in data["terms"]}
+
+    def test_core_proper_nouns_are_locked_with_gender(self):
+        import tradutor
+        terms = self._terms()
+        for en, pt, gender in (("Emperor", "Imperador", "m"), ("Imperium", "Império", "m"),
+                               ("Expanse", "Expansão", "f"), ("Inquisition", "Inquisição", "f"),
+                               ("Children of Asuryan", "Filhos de Asuryan", "mp"),
+                               ("Omnissiah", "Omnissiah", "m")):
+            with self.subTest(en):
+                t = terms[en.lower()]
+                self.assertEqual(t["term_translated"], pt)
+                self.assertTrue(t["preserve"] and t["inline"])
+                self.assertEqual(tradutor.entry_gender(t), gender)
+
+    def test_rogue_trader_is_mercador_rogue(self):
+        terms = self._terms()
+        self.assertEqual(terms["rogue trader"]["term_translated"], "Mercador Rogue")
+        for key, t in terms.items():
+            if "rogue trader" in key:
+                with self.subTest(key):
+                    self.assertIn("Mercador Rogue", t["term_translated"])
+
+    def test_tech_priest_kept_in_english_and_arch_militant_arqui(self):
+        terms = self._terms()
+        self.assertEqual(terms["tech-priest"]["term_translated"], "Tech-Priest")
+        self.assertEqual(terms["arch-militant"]["term_translated"], "Arqui-Militante")
+
+    def test_fullize_of_delta_string(self):
+        """O delta 1.7 nasce com artigo certo na Preservada e PT na Completa."""
+        import tradutor
+        sg = tradutor.SmartGlossary(str(Path(__file__).resolve().parent.parent / "glossary.json"))
+        self.assertTrue(sg.sanity()["ok"])
+        pat = tradutor._terms_pattern(tuple(sg._preserve_terms_list))
+        preserved = tradutor.fix_articles_before_terms(
+            "Anais de the Imperium, pelo Rogue Trader e the Arch-Militant.", pat)
+        self.assertEqual(preserved, "Anais do Imperium, pelo Rogue Trader e o Arch-Militant.")
+        self.assertEqual(tradutor.fullize_text(preserved, sg.en_to_pt_map()),
+                         "Anais do Império, pelo Mercador Rogue e o Arqui-Militante.")
+
+
 if __name__ == "__main__":
     unittest.main()
