@@ -219,6 +219,45 @@ class TestAuditCategories(TempDirCase):
         entry["identical_legit"] = 3
         self.assertEqual(au.release_gate_decision(entry, [])[0], au.GATE_OK)
 
+    def test_repair_preserved_articles(self):
+        """Opção B (PO): 'the <termo preservado>' → 'o/a <termo>' no master
+        já gravado — dry-run não escreve; escrita real faz backup; idempotente."""
+        (self.tmp / "glossary.json").write_text(json.dumps({"metadata": {}, "terms": [
+            {"term_english": "Plasma Gun", "term_translated": "Arma de Plasma",
+             "category": "weapon", "preserve": True}]}), encoding="utf-8")
+        master = make_loc(self.project.output_path(wp.TRACK_PRESERVED), {
+            "u-1": "Você dispara the Plasma Gun.", "u-2": "Texto limpo em português."})
+        dry = au.repair_preserved_articles(self.project, wp.TRACK_PRESERVED, dry_run=True)
+        self.assertEqual(dry["changed"], 1)
+        self.assertEqual(json.loads(master.read_text(encoding="utf-8"))["strings"]["u-1"]["Text"],
+                         "Você dispara the Plasma Gun.")
+        res = au.repair_preserved_articles(self.project, wp.TRACK_PRESERVED)
+        self.assertEqual(res["changed"], 1)
+        assert res["backup"] is not None
+        self.assertTrue(Path(res["backup"]).is_file())
+        self.assertEqual(json.loads(master.read_text(encoding="utf-8"))["strings"]["u-1"]["Text"],
+                         "Você dispara a Plasma Gun.")
+        self.assertEqual(au.repair_preserved_articles(self.project, wp.TRACK_PRESERVED)["changed"], 0)
+
+    def test_repair_full_tags(self):
+        """Completa com {g|Encyclopedia:Kit} (fullize antigo dentro da tag)
+        recebe o token da Preservada, posição a posição, sem tocar no texto."""
+        make_loc(self.project.output_path(wp.TRACK_PRESERVED),
+                 {"u-1": "Use {g|Encyclopedia:Medikit}o kit{/g} agora."})
+        full = make_loc(self.project.output_path(wp.TRACK_FULL), {
+            "u-1": "Use {g|Encyclopedia:Kit}o kit{/g} agora.", "u-2": "Sem tags aqui."})
+        dry = au.repair_full_tags(self.project, dry_run=True)
+        self.assertEqual(dry["changed"], 1)
+        self.assertIn("{g|Encyclopedia:Kit}",
+                      json.loads(full.read_text(encoding="utf-8"))["strings"]["u-1"]["Text"])
+        res = au.repair_full_tags(self.project)
+        self.assertEqual(res["changed"], 1)
+        assert res["backup"] is not None
+        self.assertTrue(Path(res["backup"]).is_file())
+        self.assertEqual(json.loads(full.read_text(encoding="utf-8"))["strings"]["u-1"]["Text"],
+                         "Use {g|Encyclopedia:Medikit}o kit{/g} agora.")
+        self.assertEqual(au.repair_full_tags(self.project)["changed"], 0)
+
     def test_missing_input_gate(self):
         (self.project.root / "input" / "enGB.json").unlink()
         with self.assertRaises(wp.ProjectError) as ctx:

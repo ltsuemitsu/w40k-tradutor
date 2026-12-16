@@ -46,6 +46,7 @@ import tempfile
 import shutil
 import concurrent.futures
 import threading
+from functools import lru_cache
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
 from typing import Optional, Dict, List, Tuple, Any, Set
@@ -162,6 +163,11 @@ class SmartGlossary:
                 self._preserve_terms_list.append(str(entry.get("term_english", key)).strip())
         # Sort by length descending so longer terms match first (prevents partial matches)
         self._preserve_terms_list.sort(key=len, reverse=True)
+        # Gênero do conceito (p/ "the <termo>" → "o/a <termo>" no Preserved)
+        for key in self._preserve_index:
+            entry = self.entries[key]
+            term = str(entry.get("term_english", key)).strip().lower()
+            ARTICLE_GENDERS[term] = entry_gender(entry)
         # Pre-build combined regex for O(1) contains matching (instead of 2694 individual regexes)
         self._combined_pattern = None
         if self._preserve_terms_list:
@@ -689,6 +695,178 @@ def fullize_tag_violations(old: str, new: str) -> bool:
     return tags(old) != tags(new)
 
 
+# ── "the" antes de termo preservado ("o Vidente the Aeldari") ──────────────
+# Na trilha Preservada o termo fica em EN por decisão de projeto, mas o LLM
+# deixava o artigo em inglês colado nele (1.714 strings do RT). Regra grátis:
+# "the <termo>" → artigo em PT, concordando com o gênero da tradução do
+# termo no glossário ("Arma de Plasma" → "a Plasma Gun"); o glossário pode
+# fixar explicitamente com "gender": "m" | "f" | "mp" | "fp".
+ARTICLE_GENDERS: Dict[str, str] = {}      # termo EN (minúsculas) → m|f|mp|fp
+_GENDER_KEYS = ("m", "f", "mp", "fp")
+_FEM_SUFFIXES = ("a", "as", "ã", "ãs", "dade", "dades", "ção", "ções",
+                 "são", "sões", "eza", "ezas", "ice", "ices", "tude",
+                 "triz", "trizes", "ise", "ises")
+_MASC_WORDS = {"mapa", "planeta", "programa", "sistema", "problema", "tema",
+               "idioma", "poema", "dia", "cometa", "profeta", "suicida",
+               "patriarca", "monarca", "guarda", "guia", "cleric", "lorde",
+               "telegrama", "artista", "campeão", "capitão", "cidadão"}
+# femininos que não terminam em -a/-ão/-dade (a nave, a torre, a ordem…)
+_FEM_WORDS = {"nave", "torre", "base", "fonte", "ponte", "noite", "morte",
+              "parte", "chave", "classe", "ordem", "viagem", "imagem", "fase",
+              "ave", "sede", "matriz", "fênix", "raiz", "cenoura"}
+_ARTICLES = {"m": "o", "f": "a", "mp": "os", "fp": "as"}
+_PREP_CONTRACT = {
+    "de": {"o": "do", "a": "da", "os": "dos", "as": "das"},
+    "em": {"o": "no", "a": "na", "os": "nos", "as": "nas"},
+    "a": {"o": "ao", "a": "à", "os": "aos", "as": "às"},
+    "por": {"o": "pelo", "a": "pela", "os": "pelos", "as": "pelas"},
+}
+
+
+def guess_gender_pt(term_pt: str) -> str:
+    """Gênero provável do conceito a partir da tradução PT (1ª palavra)."""
+    words = re.findall(r"[A-Za-zÀ-ÿ]+", (term_pt or "").lower())
+    if not words:
+        return "m"
+    first = words[0]
+    if first in _MASC_WORDS:
+        return "m"
+    if first in _FEM_WORDS or first.endswith(_FEM_SUFFIXES):
+        return "f"
+    return "m"
+
+
+def entry_gender(entry: Dict[str, Any]) -> str:
+    g = str(entry.get("gender") or "").strip().lower()
+    if g in _GENDER_KEYS:
+        return g
+    return guess_gender_pt(str(entry.get("term_translated", "")))
+
+
+@lru_cache(maxsize=8192)
+def _terms_pattern(terms: Tuple[str, ...]) -> Optional["re.Pattern[str]"]:
+    """Regex combinado (lookaround) de uma lista de termos, com cache —
+    usado por string no process_batch e pelo reparo dos masters."""
+    terms = tuple(t for t in terms if t)
+    if not terms:
+        return None
+    escaped = [re.escape(t) for t in sorted(terms, key=len, reverse=True)]
+    return re.compile(r"(?<!\w)(?:" + "|".join(escaped) + r")(?!\w)", re.IGNORECASE)
+
+
+def _at_sentence_start(s: str, pos: int) -> bool:
+    """True se ``pos`` vem logo após o início do texto, de um final de frase
+    ou de uma tag de jogo (``{n}``) — pode capitalizar o artigo."""
+    i = pos - 1
+    while i >= 0 and s[i].isspace():
+        i -= 1
+    if i < 0:
+        return True
+    if s[i] == "}":
+        j = s.rfind("{", 0, i)
+        if j >= 0 and re.match(r"\{/?[a-z]+\}", s[j:i + 1]):
+            return True
+    return s[i] in '.!?"”'
+
+
+_PT_DETERMINERS = {"o", "a", "os", "as", "ao", "à", "aos", "às", "do", "da",
+                   "dos", "das", "no", "na", "nos", "nas", "pelo", "pela",
+                   "próprio", "própria", "mesmo", "mesma", "esse", "essa",
+                   "este", "esta", "seu", "sua", "meu", "minha", "um", "uma",
+                   "cada", "todo", "toda", "algum", "alguma", "qualquer"}
+# Gênero dos nomes próprios que o projeto mantém em EN (não são termos do
+# glossário): femininos e plurais — o resto é masculino por padrão.
+_PROPER_GENDERS = {
+    "f": {"inquisition", "vox", "lady", "ecclesiarchy", "guard", "sword",
+          "house", "church", "crew", "plague", "war", "journey", "mission",
+          "warband", "squad", "band", "brood", "hive", "forge", "voidship",
+          "warp", "rosette", "rosarius", "masque", "troupe", "coven"},
+    "fp": {"sororitas", "sisters", "adepta", "guardsmen", "handmaidens"},
+    "mp": {"aeldari", "drukhari", "eldar", "harlequins", "necrons", "orks",
+           "tau", "children", "tenets", "mechanicus", "adeptus", "guardians",
+           "rangers", "wraithguard", "kabals", "wracks", "grotesques",
+           "scourges", "incubi", "wyches", "reavers", "hellions", "mandrakes",
+           "covens"},
+}
+
+
+def _proper_gender(word: str) -> str:
+    w = word.lower().strip("'’")
+    if w in _PROPER_GENDERS["f"]:
+        return "f"
+    if w in _PROPER_GENDERS["fp"]:
+        return "fp"
+    if w in _PROPER_GENDERS["mp"]:
+        return "mp"
+    return "m"
+
+
+def _prev_word(s: str, pos: int) -> str:
+    m = re.search(r"[\wÀ-ÿ’']+\s*$", s[:pos], re.U)
+    return m.group(0).strip().lower() if m else ""
+
+
+def fix_articles_before_terms(text: str,
+                              terms_pattern: Optional["re.Pattern[str]"],
+                              genders: Optional[Dict[str, str]] = None) -> str:
+    """``the`` antes de termo preservado ou de nome próprio em EN → artigo PT
+    ("o Commissar", "o Rogue Trader", "a Inquisition"). Com preposição
+    contraída ("de the Imperium" → "do Imperium"). "The" maiúsculo no meio
+    da frase: contraído após preposição ("de The Commissar" → "do Commissar"),
+    removido após determinante ("O próprio The Emperor" → "O próprio Emperor"),
+    mantido nos demais casos (nome composto). Nunca entra em ``{...}``.
+    ``terms_pattern`` é o regex combinado dos termos (lookaround), ex.:
+    ``SmartGlossary._combined_pattern``; ``None`` = só nomes próprios."""
+    if not text or not re.search(r"\bthe\b", text, re.IGNORECASE):
+        return text
+    genders = ARTICLE_GENDERS if genders is None else genders
+    lookahead = r"[A-Z][\w'’\-]*"
+    if terms_pattern is not None:
+        lookahead = "(?:" + terms_pattern.pattern + "|" + lookahead + ")"
+    # preposição opcional + "the" + espaço + lookahead (termo | nome próprio)
+    rx = re.compile(
+        r"(?:(?<![\wÀ-ÿ])(de|em|a|por)\s+)?\b(the)\s+(?=" + lookahead + r")",
+        re.IGNORECASE)
+
+    def seg(s: str) -> str:
+        if not s:
+            return s
+
+        def repl(m: re.Match) -> str:
+            after = s[m.end():]
+            tm = terms_pattern.match(after) if terms_pattern is not None else None
+            if tm is not None:
+                g = genders.get(tm.group(0).lower(), "m")
+            elif after[:1].isupper():
+                wm = re.match(r"[\w'’\-]+", after)
+                g = _proper_gender(wm.group(0) if wm else after)
+            else:
+                return m.group(0)
+            prep = (m.group(1) or "").lower()
+            the = m.group(2)
+            if the == "The" and not prep and not _at_sentence_start(s, m.start()):
+                if _prev_word(s, m.start()) in _PT_DETERMINERS:
+                    return ""          # "O próprio The Emperor" → "O próprio Emperor"
+                return m.group(0)       # nome composto: mantém
+            art = _ARTICLES.get(g, "o")
+            if prep:
+                return _PREP_CONTRACT[prep][art] + " "
+            return (art.capitalize() if the[0].isupper() else art) + " "
+
+        return rx.sub(repl, s)
+
+    if "{" not in text:
+        return seg(text)
+    out: List[str] = []
+    pos = 0
+    for m in _TAG_TOKEN_RE.finditer(text):
+        out.append(seg(text[pos:m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(seg(text[pos:]))
+    return "".join(out)
+
+
 def fullize_file(input_path: str, output_path: str, glossary_path: str) -> int:
     """Build Full track from Preserved track via free glossary replace (no LLM)."""
     data = load_json(input_path)
@@ -1040,6 +1218,11 @@ def process_batch(batch: List[Tuple[str,dict]], system_prompt: str, model: str, 
             restored = TagProtector.restore(translated[i], ph_list[i])
             # Term locks may use [[W40KTn]] / legacy §TERM — restore via combined ph
             restored = TermProtector.restore(restored, ph_list[i])
+            # "the <termo preservado>" → "o/a <termo>" (grátis; o termo volta EN no Preserved)
+            pterms = batch[i][1].get("_preserve_terms") or []
+            if pterms:
+                restored = fix_articles_before_terms(
+                    restored, _terms_pattern(tuple(pterms)))
             restored = localize_gender_tags(restored)
             restored = scrub_leaked_term_placeholders(restored)
             entry = {"Offset": offsets[i], "Text": restored}
