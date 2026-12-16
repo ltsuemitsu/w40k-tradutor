@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import tradutor  # noqa: E402
 from tradutor import (
     SmartGlossary,
     TagProtector,
@@ -421,6 +422,93 @@ class TestProcessBatchTermDropped(unittest.TestCase):
 
     def test_kept_term_is_not_flagged(self):
         self.assertFalse(self._run(keep_term=True)["u1"].get("_term_dropped"))
+
+
+class TestArticleBeforeTerm(unittest.TestCase):
+    """Opção B (PO): "the <termo preservado>" → "o/a <termo>", grátis."""
+
+    def _pat(self, *terms):
+        return tradutor._terms_pattern(tuple(terms))
+
+    def _fix(self, s, *terms, **genders):
+        return tradutor.fix_articles_before_terms(
+            s, self._pat(*terms), genders)
+
+    def test_gender_from_pt_translation(self):
+        self.assertEqual(tradutor.guess_gender_pt("Arma de Plasma"), "f")
+        self.assertEqual(tradutor.guess_gender_pt("Psíquico"), "m")
+        self.assertEqual(tradutor.guess_gender_pt("Inquisição"), "f")
+        self.assertEqual(tradutor.guess_gender_pt("Mapa"), "m")       # -a masculino
+        self.assertEqual(tradutor.guess_gender_pt(""), "m")
+        self.assertEqual(tradutor.entry_gender({"gender": "fp", "term_translated": "X"}), "fp")
+        self.assertEqual(tradutor.entry_gender({"gender": "x", "term_translated": "Nave"}), "f")
+
+    def test_article_agrees_with_term_gender(self):
+        g = {"plasma gun": "f", "aeldari": "mp", "imperium": "m", "omnissiah": "m"}
+        f = lambda s: tradutor.fix_articles_before_terms(
+            s, self._pat("Plasma Gun", "Aeldari", "Imperium", "Omnissiah"), g)
+        self.assertEqual(f("Você receives the Plasma Gun e the Aeldari attacks."),
+                         "Você receives a Plasma Gun e os Aeldari attacks.")
+        self.assertEqual(f("A religião de the Imperium."), "A religião do Imperium.")
+        self.assertEqual(f("Ele acredita em the Omnissiah."), "Ele acredita no Omnissiah.")
+        self.assertEqual(f("Ele se refere a the Omnissiah."), "Ele se refere ao Omnissiah.")
+        self.assertEqual(f("The Imperium é vasto."), "O Imperium é vasto.")
+        self.assertEqual(f("the imperium é vasto"), "o imperium é vasto")
+        # nome próprio em EN (não é termo do glossário): "the Emperor" ×1.226 no RT
+        self.assertEqual(f("Anais de the Imperium"), "Anais do Imperium")
+        self.assertEqual(f("Queimado por the Emperor"), "Queimado pelo Emperor")
+        self.assertEqual(f("the Inquisition chega."), "a Inquisition chega.")
+        self.assertEqual(f("A alma da Vidente the Aeldari."), "A alma da Vidente os Aeldari.")
+        self.assertEqual(f("Enquanto the Commissar estiver adjacente."), "Enquanto o Commissar estiver adjacente.")
+
+    def test_capital_the_mid_sentence(self):
+        f = lambda s: self._fix(s, "Commissar", commissar="m")
+        # após determinante PT: "The" some, não duplica artigo
+        self.assertEqual(f("O próprio The Emperor projeta a luz."), "O próprio Emperor projeta a luz.")
+        # após preposição: contrai
+        self.assertEqual(f("O plano de The Commissar é audaz."), "O plano do Commissar é audaz.")
+        # nome composto em outra posição: mantém
+        self.assertEqual(f("Fale com The Lord Captain agora."), "Fale com The Lord Captain agora.")
+
+    def test_leaves_alone(self):
+        f = lambda s: self._fix(s, "Imperium", imperium="m")
+        # "the" sem termo preservado logo depois
+        self.assertEqual(f("You gain the sword of the king."), "You gain the sword of the king.")
+        # nunca entra no corpo de {...}
+        self.assertEqual(f("{g|the Imperium} the Imperium"),
+                         "{g|the Imperium} o Imperium")
+        # "The" maiúsculo após determinante PT: o "The" some (sem duplicar artigo)
+        self.assertEqual(f("O próprio The Imperium projeta."), "O próprio Imperium projeta.")
+        # termo entre aspas / colchetes não é "the term" do texto
+        self.assertEqual(f("Lida 'the Imperium' com cuidado."), "Lida 'o Imperium' com cuidado.")
+
+    def test_sentence_start_after_game_tag(self):
+        f = lambda s: self._fix(s, "Imperium", imperium="m")
+        self.assertEqual(f("{n}The Imperium é vasto."), "{n}O Imperium é vasto.")
+        self.assertEqual(f("Sim. The Imperium é vasto."), "Sim. O Imperium é vasto.")
+
+    def test_process_batch_applies_rule(self):
+        # O LLM devolve "the Plasma Gun" (termo travado); o motor troca para "a Plasma Gun".
+        text = "You fire the Plasma Gun."
+        protected, _ = TermProtector.protect(TagProtector.protect(text)[0], ["Plasma Gun"])
+        m = re.search(r"\[\[W40KT\d+\]\]", protected)
+        assert m is not None
+        token = m.group(0)
+
+        class FakeEngine:
+            def translate_batch(self, protected_texts, system_prompt, keys, user_extra=""):
+                return ["Você dispara the " + token + "."]
+
+        orig_get, orig_g = tradutor.get_engine, dict(tradutor.ARTICLE_GENDERS)
+        tradutor.get_engine = lambda m, t: FakeEngine()
+        tradutor.ARTICLE_GENDERS["plasma gun"] = "f"
+        try:
+            out = tradutor.process_batch(
+                [("u1", {"Text": text, "Offset": 0, "_preserve_terms": ["Plasma Gun"]})],
+                "sys", "fake", 0.0, dry_run=False)
+        finally:
+            tradutor.get_engine, tradutor.ARTICLE_GENDERS = orig_get, orig_g
+        self.assertEqual(out["u1"]["Text"], "Você dispara a Plasma Gun.")
 
 
 class TestSkipAndEula(unittest.TestCase):

@@ -457,6 +457,116 @@ def merge_with_backup(project: wp.Project, track: str,
     return {"backup": backup, "changed": changed}
 
 
+def repair_preserved_articles(project: wp.Project, track: str = wp.TRACK_PRESERVED,
+                              dry_run: bool = False) -> Dict[str, Any]:
+    """Reparo GRÁTIS num master existente: ``the <termo preservado>`` →
+    ``o/a <termo>`` (1.714 strings do RT Preserved saíram do LLM assim).
+
+    O motor já aplica a mesma regra na tradução nova; isto conserta o que
+    já está gravado. ``dry_run`` só conta. Gravação com backup em backups/
+    e escrita atômica. Retorna {changed, backup, dry_run, examples}.
+    """
+    import tradutor  # lazy: o motor só é necessário aqui e no reparo
+
+    gloss = _pf.resolve_glossary_path(project, repo_root=REPO_ROOT)
+    if gloss is None:
+        raise wp.ProjectError(
+            "Glossário não encontrado — a regra do artigo precisa do glossário.")
+    output = project.track_path(track)
+    if output is None or not output.is_file():
+        raise wp.ProjectError(
+            f"Nenhum master registrado para a trilha {track}.")
+    sg = tradutor.SmartGlossary(str(gloss), preserve_mode="preserve")
+    if sg._combined_pattern is None:
+        return {"changed": 0, "backup": None, "dry_run": dry_run, "examples": []}
+    genders = dict(tradutor.ARTICLE_GENDERS)
+    data = wp.load_localization(output)
+    changed = 0
+    examples: List[Tuple[str, str, str]] = []
+    for uuid, entry in data["strings"].items():
+        if not isinstance(entry, dict) or entry.get("_skipped") or entry.get("_preserved"):
+            continue
+        old = entry.get("Text") or ""
+        new = tradutor.fix_articles_before_terms(old, sg._combined_pattern, genders)
+        if new != old:
+            changed += 1
+            if len(examples) < 8:
+                examples.append((uuid, old[:120], new[:120]))
+            if not dry_run:
+                entry["Text"] = new
+    backup = None
+    if changed and not dry_run:
+        backup = project._backup_existing(output, "articles")
+        _atomic_write_json(data, output)
+    return {"changed": changed, "backup": backup, "dry_run": dry_run,
+            "examples": examples}
+
+
+_TAG_BODY_RE = re.compile(r"\{[^{}]*\}")
+
+
+def repair_full_tags(project: wp.Project, dry_run: bool = False) -> Dict[str, Any]:
+    """Reparo cirúrgico da Completa: nas strings cujos tokens ``{...}`` diferem
+    da Preservada (fullize antigo traduziu o corpo de ``Encyclopedia:``/``ib:``),
+    restaura os tokens da Preservada posição a posição, sem tocar no texto.
+
+    Re-fullize inteiro NÃO serve aqui: o glossário atual não contém os pares
+    que geraram a Completa (re-fullize do RT derruba 'O Imperador' ×2.256 para
+    106 e cria 4.548 'the Emperor'). ``dry_run`` só conta.
+    """
+    pres_path = project.track_path(wp.TRACK_PRESERVED)
+    full_path = project.track_path(wp.TRACK_FULL)
+    if pres_path is None or full_path is None or not full_path.is_file():
+        raise wp.ProjectError("Preservada e Completa precisam existir para o reparo de tags.")
+    pres = wp.load_localization(pres_path)
+    full = wp.load_localization(full_path)
+
+    def tokens(s: str) -> List[str]:
+        return [t for t in _TAG_BODY_RE.findall(s or "") if not _MF_ANY_RE.match(t)]
+
+    changed, unaligned = 0, 0
+    examples: List[Tuple[str, str, str]] = []
+    for uuid, entry in full["strings"].items():
+        if not isinstance(entry, dict) or entry.get("_skipped") or entry.get("_preserved"):
+            continue
+        src = pres["strings"].get(uuid)
+        if not isinstance(src, dict):
+            continue
+        want = tokens(src.get("Text") or "")
+        text = entry.get("Text") or ""
+        have = tokens(text)
+        if want == have:
+            continue
+        if len(want) != len(have):
+            unaligned += 1
+            continue
+        out, pos, k = [], 0, 0
+        for m in _TAG_BODY_RE.finditer(text):
+            out.append(text[pos:m.start()])
+            tok = m.group(0)
+            if _MF_ANY_RE.match(tok):
+                out.append(tok)          # {mf|a|b} localizado é correto na Completa
+            else:
+                out.append(want[k])      # token da Preservada, posição a posição
+                k += 1
+            pos = m.end()
+        out.append(text[pos:])
+        new = "".join(out)
+        if new == text:
+            continue
+        changed += 1
+        if len(examples) < 8:
+            examples.append((uuid, text[:120], new[:120]))
+        if not dry_run:
+            entry["Text"] = new
+    backup = None
+    if changed and not dry_run:
+        backup = project._backup_existing(full_path, "tags")
+        _atomic_write_json(full, full_path)
+    return {"changed": changed, "backup": backup, "unaligned": unaligned,
+            "dry_run": dry_run, "examples": examples}
+
+
 def mark_for_retry(project: wp.Project, track: str,
                    uuids: List[str]) -> Dict[str, Any]:
     """Marca UUIDs como _failed (com backup) para que o engine os retraduza
