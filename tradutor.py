@@ -416,6 +416,24 @@ class TagProtector:
                 return repl
             result = re.sub(pattern, make_paired(), result, flags=re.IGNORECASE | re.DOTALL)
 
+        # {nc|a|b} (RT 1.7): escolha narrativa — TODOS os lados são texto visível
+        # (como {mf|a|b}), mas são frases livres, não pares fixos: o LLM precisa
+        # vê-los para traduzir. Só os delimitadores ({nc|, |, }) viram
+        # placeholder; os lados ficam à mostra. Tem de rodar ANTES do WHOLE
+        # (o genérico \{[^{}]+\} protegeria a tag inteira).
+        def sided_repl(m: re.Match) -> str:
+            parts = m.group(0)[len("{nc|"):-1].split("|")  # drop "{nc|" e "}"
+            # prefixo com a grafia original ({nc| / {NC|): a tag volta byte-idêntica
+            out = [_ph()]
+            ph[out[-1]] = m.group(0)[:len("{nc|")]
+            for i, side in enumerate(parts):
+                out.append(side)
+                delim = _ph()
+                ph[delim] = "}" if i == len(parts) - 1 else "|"
+                out.append(delim)
+            return "".join(out)
+        result = re.sub(r"\{nc\|[^{}]*\}", sided_repl, result, flags=re.IGNORECASE)
+
         for pattern in TagProtector.WHOLE:
             def make_whole():
                 def repl(m):
@@ -441,6 +459,50 @@ class TagProtector:
         for p in sorted(ph.keys(), key=lambda x: int(re.search(r"\d+", x).group()), reverse=True):
             result = result.replace(p, ph[p])
         return result
+
+    @staticmethod
+    def sided_groups(ph: Dict[str, str]) -> List[List[str]]:
+        """Placeholders de cada tag {nc|…} em ordem: [['§TAG3§','§TAG4§',…], …].
+
+        O primeiro é ``{nc|`` e o último é ``}``; os do meio são os ``|``.
+        """
+        groups: List[List[str]] = []
+        cur: List[str] = []
+
+        def _num(p: str) -> int:
+            mnum = re.search(r"\d+", p)
+            return int(mnum.group()) if mnum else 10 ** 9
+
+        for p in sorted(ph.keys(), key=_num):
+            v = ph[p]
+            if v.lower() == "{nc|":
+                cur = [p]
+            elif cur:
+                cur.append(p)
+                if v == "}":
+                    groups.append(cur)
+                    cur = []
+        return groups
+
+    @staticmethod
+    def sided_order_ok(protected_text: str, ph: Dict[str, str]) -> bool:
+        """True se toda tag {nc|…} voltou com seus delimitadores na MESMA
+        ordem (lados não trocados e nada perdido) na resposta ainda protegida."""
+        for group in TagProtector.sided_groups(ph):
+            pos = -1
+            for p in group:
+                nxt = protected_text.find(p, pos + 1)
+                if nxt < 0:
+                    return False
+                pos = nxt
+        return True
+
+    @staticmethod
+    def nc_structure_ok(src: str, dst: str) -> bool:
+        """True se as {nc|…} preservaram quantidade e número de lados."""
+        def sig(s: str) -> List[int]:
+            return [t.count("|") for t in re.findall(r"\{nc\|[^{}]*\}", s, flags=re.IGNORECASE)]
+        return sig(src) == sig(dst)
 
     @staticmethod
     def leak_scan(text: str) -> List[str]:
@@ -631,7 +693,9 @@ def scrub_leaked_term_placeholders(text: str) -> str:
 
 
 _TAG_TOKEN_RE = re.compile(r"\{[^{}]*\}")
-_MF_TOKEN_RE = re.compile(r"^\{?(rt_mf|mf)\|([^{}|]*)\|([^{}]*)\}?$", re.IGNORECASE)
+# mf/rt_mf: lados entram JUNTOS (par de gênero). nc (RT 1.7): cada lado é uma
+# frase independente — traduz o que tiver termo, lado a lado.
+_SIDED_TOKEN_RE = re.compile(r"^\{?(rt_mf|mf|nc)\|([^{}|]*)\|([^{}]*)\}?$", re.IGNORECASE)
 
 
 def fullize_text(text: str, en_to_pt: Dict[str, str]) -> str:
@@ -645,7 +709,8 @@ def fullize_text(text: str, en_to_pt: Dict[str, str]) -> str:
     para procurar a entrada — traduzi-lo quebra o link (901 tags quebradas no
     DH Full 0.1.0, 29+8 no RT Full 1.6.1.514). Única exceção: os lados de
     ``{mf|a|b}`` / ``{rt_mf|a|b}`` são texto visível — e só entram os dois
-    juntos (nunca meio traduzido).
+    juntos (nunca meio traduzido). ``{nc|a|b}`` (RT 1.7) também tem lados
+    visíveis, mas cada lado é uma frase independente.
     """
     if not text or not en_to_pt:
         return text
@@ -676,12 +741,19 @@ def fullize_text(text: str, en_to_pt: Dict[str, str]) -> str:
     for m in _TAG_TOKEN_RE.finditer(text):
         out.append(seg(text[pos:m.start()]))
         tok = m.group(0)
-        mm = _MF_TOKEN_RE.match(tok)
+        mm = _SIDED_TOKEN_RE.match(tok)
         if mm:
             a, b = seg(mm.group(2)), seg(mm.group(3))
-            # só aceita se os dois lados mudaram juntos (ou nenhum)
-            if (a != mm.group(2)) == (b != mm.group(3)):
+            if mm.group(1).lower() == "nc":
+                # lados independentes — cada um traduz o que tiver termo;
+                # prefixo e quantidade de lados voltam byte-idênticos
                 tok = "{" + mm.group(1) + "|" + a + "|" + b + "}"
+            # só aceita se os dois lados mudaram juntos (ou nenhum)
+            elif (a != mm.group(2)) == (b != mm.group(3)):
+                tok = "{" + mm.group(1) + "|" + a + "|" + b + "}"
+        elif tok.rstrip("}").lower().startswith("{nc|"):
+            parts = tok[4:-1].split("|") if tok.endswith("}") else tok[4:].split("|")
+            tok = tok[:4] + "|".join(seg(p) for p in parts) + ("}" if m.group(0).endswith("}") else "")
         out.append(tok)
         pos = m.end()
     out.append(seg(text[pos:]))
@@ -689,9 +761,10 @@ def fullize_text(text: str, en_to_pt: Dict[str, str]) -> str:
 
 
 def fullize_tag_violations(old: str, new: str) -> bool:
-    """True se o fullize alterou algum token ``{...}`` (exceto lados de mf)."""
+    """True se o fullize alterou algum token ``{...}`` (exceto lados de mf/nc)."""
     def tags(s: str) -> List[str]:
-        return [t for t in _TAG_TOKEN_RE.findall(s) if not _MF_TOKEN_RE.match(t)]
+        return [t for t in _TAG_TOKEN_RE.findall(s)
+                if not _SIDED_TOKEN_RE.match(t) and not t.lower().startswith("{nc|")]
     return tags(old) != tags(new)
 
 
@@ -1332,7 +1405,15 @@ def process_batch(batch: List[Tuple[str,dict]], system_prompt: str, model: str, 
                     restored, _terms_pattern(tuple(pterms)))
             restored = localize_gender_tags(restored)
             restored = scrub_leaked_term_placeholders(restored)
-            entry = {"Offset": offsets[i], "Text": restored}
+            # {nc|a|b}: lados visíveis têm de voltar inteiros e na MESMA ordem
+            # (lados trocados = o jogo escolheria a alternativa errada).
+            nc_broken = "{nc|" in original.lower() and not (
+                TagProtector.sided_order_ok(translated[i] or "", ph_list[i])
+                and TagProtector.nc_structure_ok(original, restored))
+            entry = {"Offset": offsets[i], "Text": "" if nc_broken else restored}
+            if nc_broken:
+                entry["_failed"] = True
+                entry["_tag_broken"] = True
             if dropped_terms:
                 entry["_term_dropped"] = True
             data[key] = entry
