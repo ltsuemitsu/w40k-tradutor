@@ -488,7 +488,8 @@ class TestRtGlossaryProperNouns(unittest.TestCase):
         for key, t in terms.items():
             if "rogue trader" in key:
                 with self.subTest(key):
-                    self.assertIn("Mercador Rogue", t["term_translated"])
+                    # plural do lock do PO: Rogue Traders → Mercadores Rogue
+                    self.assertRegex(t["term_translated"], r"Mercador(?:es)? Rogue")
 
     def test_tech_priest_kept_in_english_and_arch_militant_arqui(self):
         terms = self._terms()
