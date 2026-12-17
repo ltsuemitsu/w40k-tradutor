@@ -1,8 +1,8 @@
 {
   "metadata": {
     "version": "2.1",
-    "updated_at": "2026-12-16T22:18:50.525084",
-    "total_terms": 2949,
+    "updated_at": "2026-12-17T02:09:26.474268",
+    "total_terms": 2955,
     "name": "Rogue Trader",
     "game": "rogue_trader",
     "game_version": null,
@@ -32935,6 +32935,78 @@
       "confidence": "medium",
       "usage_count": 0,
       "created_at": "2026-12-16T22:18:50.525038"
+    },
+    {
+      "term_english": "THREAT IDENTIFIED",
+      "term_translated": "AMEAÇA IDENTIFICADA",
+      "category": "concept",
+      "preserve": false,
+      "inline": true,
+      "source": "log de máquina (delta 1.7, af96dcea)",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-17T02:09:26.474124"
+    },
+    {
+      "term_english": "THREAT NOT IDENTIFIED",
+      "term_translated": "AMEAÇA NÃO IDENTIFICADA",
+      "category": "concept",
+      "preserve": false,
+      "inline": true,
+      "source": "log de máquina (delta 1.7, af96dcea)",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-17T02:09:26.474180"
+    },
+    {
+      "term_english": "IDENTIFIER NOT FOUND",
+      "term_translated": "IDENTIFICADOR NÃO ENCONTRADO",
+      "category": "concept",
+      "preserve": false,
+      "inline": true,
+      "source": "log de máquina (delta 1.7, af96dcea)",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-17T02:09:26.474187"
+    },
+    {
+      "term_english": "ACCESS DENIED",
+      "term_translated": "ACESSO NEGADO",
+      "category": "concept",
+      "preserve": false,
+      "inline": true,
+      "source": "log de máquina (delta 1.7, af96dcea)",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-17T02:09:26.474191"
+    },
+    {
+      "term_english": "REQUEST",
+      "term_translated": "SOLICITAÇÃO",
+      "category": "concept",
+      "preserve": false,
+      "inline": true,
+      "source": "log de máquina (delta 1.7, af96dcea)",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-17T02:09:26.474195"
+    },
+    {
+      "term_english": "ERROR",
+      "term_translated": "ERRO",
+      "category": "concept",
+      "preserve": false,
+      "inline": true,
+      "source": "log de máquina (delta 1.7, af96dcea)",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-17T02:09:26.474199"
     }
   ]
 }
