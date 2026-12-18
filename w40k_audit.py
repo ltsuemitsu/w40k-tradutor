@@ -532,8 +532,14 @@ def repair_full_tags(project: wp.Project, dry_run: bool = False) -> Dict[str, An
     pres = wp.load_localization(pres_path)
     full = wp.load_localization(full_path)
 
+    def _localized(tok: str) -> bool:
+        # {mf|a|b} / {rt_mf|a|b} / {nc|a|b} têm lados traduzidos POR TRILHA
+        # (na Completa o fullize traduz os lados de nc de forma independente):
+        # o token da Completa é o dela, nunca é "restaurado" da Preservada.
+        return bool(_MF_ANY_RE.match(tok)) or tok.lower().startswith("{nc|")
+
     def tokens(s: str) -> List[str]:
-        return [t for t in _TAG_BODY_RE.findall(s or "") if not _MF_ANY_RE.match(t)]
+        return [t for t in _TAG_BODY_RE.findall(s or "") if not _localized(t)]
 
     changed, unaligned = 0, 0
     examples: List[Tuple[str, str, str]] = []
@@ -555,8 +561,8 @@ def repair_full_tags(project: wp.Project, dry_run: bool = False) -> Dict[str, An
         for m in _TAG_BODY_RE.finditer(text):
             out.append(text[pos:m.start()])
             tok = m.group(0)
-            if _MF_ANY_RE.match(tok):
-                out.append(tok)          # {mf|a|b} localizado é correto na Completa
+            if _localized(tok):
+                out.append(tok)          # {mf|a|b} / {nc|a|b} localizados são corretos na Completa
             else:
                 out.append(want[k])      # token da Preservada, posição a posição
                 k += 1
