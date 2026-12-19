@@ -271,6 +271,28 @@ class TestAuditCategories(TempDirCase):
         self.assertEqual(texts["u-2"], "O Tech-Priest sorri.")
         self.assertEqual(au.repair_master_terms(self.project, wp.TRACK_PRESERVED)["changed"], 0)
 
+    def test_repair_master_terms_garbled_tech_priest(self):
+        """Lote parecer 2026-12-18: fullize legado verteu Tech-Priest como
+        'Sacerdote-a Tecnologia' (preposição quebrada) e 'Sacerdote Tecnológico'.
+        PO: Tech-Priest em EN nas duas trilhas. Tags intactas, idempotente."""
+        master = make_loc(self.project.output_path(wp.TRACK_FULL), {
+            "u-1": "{n}os Sacerdotes-a Tecnologia observam{/n}",
+            "u-2": "o Sacerdote-a Tecnologia sorri",
+            "u-3": "um Sacerdote Tecnológico trabalha",
+            "u-4": "os Sacerdotes Tecnológicos trabalham",
+            "u-5": "a Sacerdotisa-a Tecnologia fala",
+            "u-6": "{g|Encyclopedia:Tech-Priest}Sacerdote Tecnológico{/g} usa Tech-Use."})
+        res = au.repair_master_terms(self.project, wp.TRACK_FULL)
+        texts = {u: e["Text"] for u, e in json.loads(master.read_text(encoding="utf-8"))["strings"].items()}
+        self.assertEqual(texts["u-1"], "{n}os Tech-Priests observam{/n}")
+        self.assertEqual(texts["u-2"], "o Tech-Priest sorri")
+        self.assertEqual(texts["u-3"], "um Tech-Priest trabalha")
+        self.assertEqual(texts["u-4"], "os Tech-Priests trabalham")
+        self.assertEqual(texts["u-5"], "o Tech-Priest fala")  # artigo segue o gênero masc do título EN
+        # chave do link intacta; texto de exibição (fora das chaves) vira EN
+        self.assertEqual(texts["u-6"], "{g|Encyclopedia:Tech-Priest}Tech-Priest{/g} usa Tech-Use.")
+        self.assertEqual(au.repair_master_terms(self.project, wp.TRACK_FULL)["changed"], 0)
+
     def test_fix_full_articles(self):
         """Completa antiga (par 'the X → O X'): contração, artigo dobrado,
         gênero pelo glossário e minúscula no meio da frase; início de frase

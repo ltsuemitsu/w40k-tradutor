@@ -17,6 +17,7 @@ dist/
 Thumbs.db
 *.log
 *.bak
+*.bak_*
 *~
 
 # --- App generated state / personal project data ---
