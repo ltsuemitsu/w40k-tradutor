@@ -1,8 +1,8 @@
 {
   "metadata": {
     "version": "2.1",
-    "updated_at": "2026-12-17T02:09:26.474268",
-    "total_terms": 2955,
+    "updated_at": "2026-12-19T01:14:07.825135",
+    "total_terms": 2961,
     "name": "Rogue Trader",
     "game": "rogue_trader",
     "game_version": null,
@@ -33007,6 +33007,84 @@
       "confidence": "medium",
       "usage_count": 0,
       "created_at": "2026-12-17T02:09:26.474199"
+    },
+    {
+      "term_english": "Nocturne of Oblivion",
+      "term_translated": "Noturno do Esquecimento",
+      "category": "concept",
+      "preserve": true,
+      "inline": true,
+      "source": "manual",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-19T01:14:07.778239",
+      "gender": "m"
+    },
+    {
+      "term_english": "Edge of Daybreak",
+      "term_translated": "Borda da Alvorada",
+      "category": "concept",
+      "preserve": true,
+      "inline": true,
+      "source": "manual",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-19T01:14:07.778271",
+      "gender": "f"
+    },
+    {
+      "term_english": "Speaks-With-Gods",
+      "term_translated": "Fala-com-os-Deuses",
+      "category": "concept",
+      "preserve": true,
+      "inline": true,
+      "source": "manual",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-19T01:14:07.778276",
+      "gender": "m"
+    },
+    {
+      "term_english": "Last Chance of Cyrene",
+      "term_translated": "Última Chance de Cyrene",
+      "category": "concept",
+      "preserve": true,
+      "inline": true,
+      "source": "manual",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-19T01:14:07.778278",
+      "gender": "f"
+    },
+    {
+      "term_english": "Order of Our Martyred Lady",
+      "term_translated": "Ordem de Nossa Senhora Mártir",
+      "category": "concept",
+      "preserve": true,
+      "inline": true,
+      "source": "manual",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-19T01:14:07.778280",
+      "gender": "f"
+    },
+    {
+      "term_english": "Quetza Temer",
+      "term_translated": "Quetza Temer",
+      "category": "proper_noun",
+      "preserve": true,
+      "inline": true,
+      "source": "manual",
+      "context": "",
+      "confidence": "medium",
+      "usage_count": 0,
+      "created_at": "2026-12-19T01:14:07.778283",
+      "gender": "m"
     }
   ]
 }

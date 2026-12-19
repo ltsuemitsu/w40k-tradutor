@@ -601,7 +601,12 @@ _TERM_FIXES: List[Tuple["re.Pattern[str]", str]] = [
 _TECH_HYBRID_RE = re.compile(
     r"\b(?:Tecnologia-(?:Sacerdot(?:e|es|isa|isas|ista)|Priests?e?|Padre)|"
     r"Tec-Sacerdotes?|Tech-Sacerdot(?:e|es|a|as|ista|istas)?|Tech-Padres?|"
-    r"Sacerdotes?-o Tech|Sacerdotisa-The Tech)\b")
+    r"Sacerdotes?-o Tech|Sacerdotisa-The Tech|"
+    # Lote parecer 2026-12-18: fullize legado verteu Tech-Priest como
+    # "Sacerdote-a Tecnologia" (preposição quebrada) e "Sacerdote Tecnológico".
+    # PO: Tech-Priest fica em EN nas duas trilhas.
+    r"Sacerdotes?-a Tecnologia|Sacerdotisa-a Tecnologia|"
+    r"Sacerdotes? Tecnol[óo]gicos?|Sacerdotisa Tecnol[óo]gica)\b")
 
 
 def _tech_hybrid_repl(m: "re.Match[str]") -> str:
