@@ -239,6 +239,26 @@ class TestAuditCategories(TempDirCase):
                          "Você dispara a Plasma Gun.")
         self.assertEqual(au.repair_preserved_articles(self.project, wp.TRACK_PRESERVED)["changed"], 0)
 
+    def test_repair_preserved_articles_skips_en_names(self):
+        """Nome EN preservado (idêntico ao EN, ex. 'Champion of the Darkness')
+        não tem 'the' de LLM para consertar — o reparo de artigo não pode
+        virar 'Champion of o Darkness'."""
+        (self.tmp / "glossary.json").write_text(json.dumps({"metadata": {}, "terms": [
+            {"term_english": "Plasma Gun", "term_translated": "Arma de Plasma",
+             "category": "weapon", "preserve": True}]}), encoding="utf-8")
+        inp = self.project.input_path()
+        assert inp is not None
+        make_loc(inp, {
+            "u-1": "Champion of the Darkness",
+            "u-2": "You fire the Plasma Gun."})
+        master = make_loc(self.project.output_path(wp.TRACK_PRESERVED), {
+            "u-1": "Champion of the Darkness", "u-2": "Você dispara the Plasma Gun."})
+        res = au.repair_preserved_articles(self.project, wp.TRACK_PRESERVED)
+        self.assertEqual(res["changed"], 1)
+        texts = {u: e["Text"] for u, e in json.loads(master.read_text(encoding="utf-8"))["strings"].items()}
+        self.assertEqual(texts["u-1"], "Champion of the Darkness")
+        self.assertEqual(texts["u-2"], "Você dispara a Plasma Gun.")
+
     def test_repair_preserved_doubled_articles(self):
         """LLM mistura contração PT + 'the': 'do the God-Emperor' → 'do
         God-Emperor' (motor) e o que já está gravado como 'do o X' sai no
@@ -327,6 +347,22 @@ class TestAuditCategories(TempDirCase):
         self.assertEqual((res["changed"], res["counts"]), (1, {"irmão": 1}))
         self.assertEqual(json.loads(master.read_text(encoding="utf-8"))["strings"]["u-1"]["Text"], "O Tech-Brother sorri.")
         self.assertEqual(au.repair_tech_compounds(self.project, wp.TRACK_PRESERVED)["changed"], 0)
+
+    def test_repair_tech_compounds_skips_en_names(self):
+        """Nome EN preservado com 'the' (ex. 'Finish the Job') não é composto
+        tech do LLM — o reparo de compostos não vira 'Finish o Job'."""
+        inp = self.project.input_path()
+        assert inp is not None
+        make_loc(inp, {
+            "u-1": "Finish the Job",
+            "u-2": "The brother smiles."})
+        master = make_loc(self.project.output_path(wp.TRACK_PRESERVED), {
+            "u-1": "Finish the Job", "u-2": "O tech-irmão sorri."})
+        res = au.repair_tech_compounds(self.project, wp.TRACK_PRESERVED)
+        self.assertEqual(res["changed"], 1)
+        texts = {u: e["Text"] for u, e in json.loads(master.read_text(encoding="utf-8"))["strings"].items()}
+        self.assertEqual(texts["u-1"], "Finish the Job")
+        self.assertEqual(texts["u-2"], "O Tech-Brother sorri.")
 
     def test_repair_game_terms(self):
         """Lote A (PO 2026-12-16): WS/BS em PT na Preservada; Warrant of Trade em

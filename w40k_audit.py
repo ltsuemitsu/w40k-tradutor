@@ -490,12 +490,20 @@ def repair_preserved_articles(project: wp.Project, track: str = wp.TRACK_PRESERV
         return {"changed": 0, "backup": None, "dry_run": dry_run, "examples": []}
     genders = dict(tradutor.ARTICLE_GENDERS)
     data = wp.load_localization(output)
+    inp = project.input_path()
+    src = wp.load_localization(inp)["strings"] if inp is not None else {}
     changed = 0
     examples: List[Tuple[str, str, str]] = []
     for uuid, entry in data["strings"].items():
         if not isinstance(entry, dict) or entry.get("_skipped") or entry.get("_preserved"):
             continue
         old = entry.get("Text") or ""
+        en_entry = src.get(uuid)
+        en = (en_entry.get("Text") or "") if isinstance(en_entry, dict) else ""
+        if old.strip() and old.strip() == en.strip():
+            # string mantida idêntica ao EN (nome EN preservado): o "the" é
+            # inglês de verdade — não é o "the <termo>" do LLM a corrigir.
+            continue
         new = tradutor.fix_articles_before_terms(old, sg._combined_pattern, genders)
         # "do o God-Emperor" (LLM mistura contração PT + artigo) → "do God-Emperor"
         new = tradutor.fix_double_articles(new, sg._combined_pattern, genders)
@@ -886,6 +894,8 @@ def repair_tech_compounds(project: wp.Project, track: str,
     forms_pattern = tradutor._terms_pattern(forms)
     pt_genders = dict(_FORMS_GENDERS)
     data = wp.load_localization(output)
+    inp = project.input_path()
+    src = wp.load_localization(inp)["strings"] if inp is not None else {}
     changed = 0
     counts: Dict[str, int] = {}
     examples: List[Tuple[str, str, str]] = []
@@ -893,6 +903,10 @@ def repair_tech_compounds(project: wp.Project, track: str,
         if not isinstance(entry, dict) or entry.get("_skipped") or entry.get("_preserved"):
             continue
         old = entry.get("Text") or ""
+        en_entry = src.get(uuid)
+        en = (en_entry.get("Text") or "") if isinstance(en_entry, dict) else ""
+        if old.strip() and old.strip() == en.strip():
+            continue  # nome EN preservado idêntico ao EN: não é composto tech do LLM
         new = _fix_compounds_text(old, pt_genders, forms_pattern)
         if new == old:
             continue
