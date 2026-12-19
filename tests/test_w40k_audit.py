@@ -410,6 +410,19 @@ class TestAuditCategories(TempDirCase):
                          "Use {g|Encyclopedia:Medikit}o kit{/g} agora.")
         self.assertEqual(au.repair_full_tags(self.project)["changed"], 0)
 
+    def test_repair_full_tags_keeps_nc_sides(self):
+        """{nc|a|b} tem lados traduzidos por trilha: a Completa mantém os
+        seus (fullize traduz os lados de nc de forma independente), mesmo
+        quando diferem dos lados da Preservada."""
+        make_loc(self.project.output_path(wp.TRACK_PRESERVED),
+                 {"u-1": "Jura: {nc|God-Emperor|God-Emperor nos guarda}."})
+        full = make_loc(self.project.output_path(wp.TRACK_FULL),
+                        {"u-1": "Jura: {nc|Deus-Imperador|Deus-Imperador nos guarda}."})
+        res = au.repair_full_tags(self.project)
+        self.assertEqual(res["changed"], 0)
+        self.assertIn("Deus-Imperador",
+                      json.loads(full.read_text(encoding="utf-8"))["strings"]["u-1"]["Text"])
+
     def test_missing_input_gate(self):
         (self.project.root / "input" / "enGB.json").unlink()
         with self.assertRaises(wp.ProjectError) as ctx:
