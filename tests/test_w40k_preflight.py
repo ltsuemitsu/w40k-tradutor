@@ -437,6 +437,9 @@ class _ProbeHandler(BaseHTTPRequestHandler):
             self._send(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
+        # No Windows, fechar com dados pendentes pode causar um reset antes
+        # que o cliente receba a resposta HTTP do servidor de teste.
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
         if self.path == "/chat/completions":
             if self.headers.get("Authorization") == "Bearer sk-ok":
                 self._send(200, {"choices": []})
