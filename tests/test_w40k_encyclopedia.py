@@ -49,6 +49,95 @@ class TestEncyclopediaRules(unittest.TestCase):
         return enc.diagnose_strings(en_strings, pt_strings, track,
                                     glossary_path=glossary)
 
+    def test_rt_combat_glossary_and_links(self):
+        path = Path(__file__).resolve().parents[1] / "glossary.json"
+        terms = {x["term_english"]: x for x in json.loads(path.read_text(encoding="utf-8"))["terms"]}
+        cases = (
+            ("PsyRating", "Psy Rating", "Nível Psíquico", "Grau Psíquico"),
+            ("MomentumWithDetailsGlossary", "Momentum", "Ímpeto", "Momento"),
+            ("HitPoints", "Wounds", "Ferimentos", "Feridas"),
+            ("MaxWounds", "Maximum Wounds", "Ferimentos Máximos", "Pontos de Vida Máximos"),
+            ("TemporaryWounds", "Temporary Wounds", "Ferimentos Temporários", "Feridos Temporários"),
+            ("Parry", "Parry", "Aparo", "Aparição"),
+            ("ParryReduction", "Parry Reduction", "Redução de Aparo", "Redução de Aparar"),
+            ("ArmourPenetration", "Armour Penetration", "Penetração de Armadura", "Perfuração de Armadura"),
+            ("ActionPoints", "Action Points", "Pontos de Ação", "AP"),
+            ("MovementPoints", "Movement Points", "Pontos de Movimento", "MP"),
+        )
+        for _, term, label, _ in cases:
+            self.assertEqual(terms[term]["term_translated"], label)
+            self.assertIs(terms[term]["preserve"], False)
+            self.assertIs(terms[term]["inline"], True)
+        en = {k: _link(k, term) for k, term, _, _ in cases}
+        good = {k: _link(k, label) for k, _, label, _ in cases}
+        bad = {k: _link(k, label) for k, _, _, label in cases}
+        for track in (wp.TRACK_PRESERVED, wp.TRACK_FULL):
+            self.assertFalse(self._diag(en, good, track, path)["findings"])
+            self.assertEqual({f["key"] for f in self._diag(en, bad, track, path)["findings"]}, set(en))
+
+    def test_parry_verbs_and_reordered_skill_test(self):
+        en = {"a": _link("Parry", "parry"), "b": _link("Parry", "parried"),
+              "c": _link("SkillMedicae", "Medicae") + " " + _link("Test", "test")}
+        pt = {"a": _link("Parry", "aparar"), "b": _link("Parry", "aparada"),
+              "c": _link("Test", "teste") + " de " + _link("SkillMedicae", "Medicae")}
+        self.assertFalse(self._diag(en, pt)["findings"])
+        pt["c"] = _link("SkillMedicae", "teste") + " de " + _link("Test", "Medicae")
+        self.assertEqual(self._diag(en, pt)["counts"]["link_trocado"], 2)
+
+    def test_skill_filter_keeps_other_groups_as_swap_targets(self):
+        en = {"u": _link("SkillCoercion", "Coercion") + _link("Test", "test")}
+        pt = {"u": _link("SkillCoercion", "teste") + _link("Test", "Coerção")}
+        self.assertEqual(self._diag(en, pt)["counts"]["link_trocado"], 2)
+        rep = enc.diagnose_paths(make_loc(self.tmp / "en.json", en), {
+            wp.TRACK_FULL: make_loc(self.tmp / "pt.json", pt)}, group="skill")
+        full = rep["tracks"][wp.TRACK_FULL]
+        self.assertEqual(full["total_links"], 1)
+        self.assertEqual(full["findings"][0]["matched_key"], "Test")
+        self.assertEqual(full["findings"][0]["group"], "skill")
+
+    def test_all_skills_require_localized_labels(self):
+        self.assertEqual(len(enc.SKILL_DEFS), 13)
+        en = {k: _link(k, term) for k, (term, _) in enc.SKILL_DEFS.items()}
+        pt = {k: _link(k, value) for k, (_, value) in enc.SKILL_DEFS.items()}
+        self.assertFalse(self._diag(en, pt, wp.TRACK_FULL)["findings"])
+        pt["SkillLoreImperium"] = _link("SkillLoreImperium", "Conhecimento (Imperium)")
+        self.assertFalse(self._diag(en, pt)["findings"])
+        pt["SkillTechUse"] = en["SkillTechUse"]
+        pt["SkillAwareness"] = _link("SkillAwareness", "Percepção")
+        reasons = {f["key"]: f["reason"] for f in self._diag(en, pt)["findings"]}
+        self.assertEqual(reasons, {"SkillTechUse": "glossary_mismatch",
+                                   "SkillAwareness": "link_trocado"})
+
+    def test_track_specific_labels(self):
+        for key, original, translated in (("Deflection", "Deflection", "Deflexão"),
+                                          ("CareerAdeptGlossary", "Operative", "Operativo"),
+                                          ("CareerHunterGlossary", "Bounty Hunters", "Caçadores de Recompensas"),
+                                          ("CareerBladedancerGlossary", "Bladedancers", "Dançarinos de Lâminas")):
+            with self.subTest(key):
+                en = {"u": _link(key, original)}
+                pt = {"u": _link(key, translated)}
+                self.assertFalse(self._diag(en, en)["findings"])
+                self.assertFalse(self._diag(en, pt, wp.TRACK_FULL)["findings"])
+                self.assertEqual(self._diag(en, pt)["total_findings"], 1)
+                self.assertEqual(self._diag(en, en, wp.TRACK_FULL)["total_findings"], 1)
+
+    def test_combat_forms_and_swaps(self):
+        for key, original, translated in (("DodgeGlossary", "dodged", "esquivados"),
+                                          ("Resolve", "resolve", "determinação"),
+                                          ("MovementPoints", "MP", "PM"),
+                                          ("ActionPoints", "AP", "PA"),
+                                          ("CareerTiersGlossary", "Exemplars", "Exemplares")):
+            with self.subTest(key):
+                report = self._diag({"u": _link(key, original)}, {"u": _link(key, translated)})
+                self.assertEqual(report["total_links"], 1)
+                self.assertFalse(report["findings"])
+        for key, original, swapped, target in (("Turn", "turn", "rodada", "Round"),
+                                                ("Bonus", "bonus", "PM", "MovementPoints"),
+                                                ("CareerLeaderGlossary", "Officer", "medidas desesperadas", "DesperateMeasure")):
+            with self.subTest(key):
+                rep = self._diag({"u": _link(key, original)}, {"u": _link(key, swapped)})
+                self.assertEqual(rep["findings"][0]["matched_key"], target)
+
     def test_swapped_characteristic_and_career_links(self):
         en = {"5139ce96-aaaa": (
             "(2 × " + _link("CareerOverseerGlossary", "Overseer") + "'s "

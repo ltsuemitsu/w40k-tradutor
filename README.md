@@ -292,20 +292,25 @@ Auditoria:
 python diff_tool.py audit data/en/enGB.json data/pt/ptBR_preserved.json
 ```
 
-### Diagnóstico semântico dos links Encyclopedia (lote 5)
+### Diagnóstico semântico dos links Encyclopedia
 
 Somente leitura, **não bloqueia a release**: aponta com UUID + contexto links
-trocados entre características e carreiras/bônus/testes de resistência,
-abreviação incorreta, variantes e divergência do glossário nas duas trilhas.
+trocados entre características, perícias, arquétipos e mecânicas, abreviações,
+variantes e divergências nas duas trilhas. O diagnóstico verifica o rótulo dentro
+do link, não a frase inteira. Revise cada alerta no contexto: formas flexionadas
+e referências padrão de termos ausentes no glossário podem exigir julgamento.
 
 ```bash
 py -3 w40k_encyclopedia.py --project D:\Translator40k\RogueTrader
+py -3 w40k_encyclopedia.py --project D:\Translator40k\RogueTrader --group skill --json
 py -3 w40k_encyclopedia.py --project D:\Translator40k\DarkHeresy --json
 py -3 w40k_encyclopedia.py --input enGB.json --preserved ptBR_preserved.json \
   --full ptBR_full.json --glossary glossary.json --track full --limit 20
 ```
 
-Na GUI: **② Corrigir & Auditar → 🔎 Diagnóstico Encyclopedia**.
+Na GUI: **② Corrigir & Auditar → 🔎 Diagnóstico Encyclopedia**. Combine os filtros
+de motivo e grupo. Na CLI, `--group` aceita `stat`, `skill`, `career` ou `mechanic`.
+Filtrar por grupo não desativa a detecção de trocas com os outros grupos.
 
 Detalhes de desenho: [`SCENARIOS.md`](SCENARIOS.md) e
 [`GUI_REDESIGN.md`](GUI_REDESIGN.md) (spec do redesign v2).
@@ -321,7 +326,7 @@ Detalhes de desenho: [`SCENARIOS.md`](SCENARIOS.md) e
 | `w40k_project.py` | Projetos: criar/adotar/abrir, `project.json`, trilhas |
 | `w40k_preflight.py` | Jornada ①: Pré-Voo, estimativas, cofre de chaves, subprocess |
 | `w40k_audit.py` | Jornada ②: auditoria de output + retradução cirúrgica |
-| `w40k_encyclopedia.py` | Diagnóstico semântico dos links Encyclopedia (lote 5, CLI/GUI, somente leitura) |
+| `w40k_encyclopedia.py` | Diagnóstico semântico dos links Encyclopedia (CLI/GUI, somente leitura) |
 | `w40k_release.py` | Jornada ③: fullize, portão de auditoria, zips de release |
 | `w40k_patch.py` | Jornada ④: diff de patch, delta, merge com backups |
 | `w40k_glossary.py` | Jornada ⑤: glossário do projeto, auto-build, wiki ao vivo |
