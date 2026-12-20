@@ -2042,9 +2042,10 @@
     },
     {
       "term_english": "Characteristic Training: Fellowship",
-      "term_translated": "Treinamento de Característica: Carisma",
-      "category": "talent",
-      "preserve": true,
+      "term_translated": "Treinamento de Característica: Aptidão Social",
+      "category": "concept",
+      "preserve": false,
+      "inline": true,
       "source": "wh40k_wiki",
       "context": "WH40K Wiki — talent",
       "confidence": "medium",
