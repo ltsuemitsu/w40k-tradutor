@@ -3344,8 +3344,8 @@ class EncyclopediaDiagnosticDialog(QDialog):
         title.setObjectName("title")
         layout.addWidget(title)
         hint = QLabel(
-            "Detecta links trocados entre características e carreiras / bônus "
-            "/ testes de resistência, abreviação incorreta, variantes e "
+            "Confere características, perícias, arquétipos e mecânicas. "
+            "Aponta possíveis trocas, abreviações incorretas, variantes e "
             "divergência do glossário. É grátis, somente leitura: não grava "
             "nada e não bloqueia a release.")
         hint.setObjectName("subtitle")
@@ -3381,6 +3381,14 @@ class EncyclopediaDiagnosticDialog(QDialog):
             self.filter_combo.addItem(enc.REASON_NAMES_PT[reason], reason)
         self.filter_combo.currentIndexChanged.connect(self._fill_table)
         filter_row.addWidget(self.filter_combo)
+        self.group_combo = QComboBox()
+        self.group_combo.addItem("Todos os grupos", None)
+        for key, label in enc.GROUP_NAMES_PT.items():
+            self.group_combo.addItem(label, key)
+        self.group_combo.currentIndexChanged.connect(self._fill_table)
+        filter_row.addWidget(self.group_combo)
+        self.visible_count = QLabel()
+        filter_row.addWidget(self.visible_count)
         filter_row.addStretch(1)
         layout.addLayout(filter_row)
 
@@ -3455,18 +3463,18 @@ class EncyclopediaDiagnosticDialog(QDialog):
         if self.report is None:
             return
         reason = self.filter_combo.currentData()
+        group = self.group_combo.currentData()
         rows = []
         for track in (wp.TRACK_PRESERVED, wp.TRACK_FULL):
             rep = self.report.get("tracks", {}).get(track)
             if not rep:
                 continue
             for f in rep["findings"]:
-                if reason is None or f["reason"] == reason:
+                if (reason is None or f["reason"] == reason) and (group is None or f["group"] == group):
                     rows.append(f)
-        self.table.setRowCount(0)
-        for f in rows:
-            row = self.table.rowCount()
-            self.table.insertRow(row)
+        self.visible_count.setText(f"{len(rows)} achado(s) exibido(s)")
+        self.table.setRowCount(len(rows))
+        for row, f in enumerate(rows):
             self.table.setItem(row, 0, QTableWidgetItem(
                 rl.TRACK_NAMES_PT.get(f["track"], f["track"])))
             self.table.setItem(row, 1, QTableWidgetItem(f["uuid"]))

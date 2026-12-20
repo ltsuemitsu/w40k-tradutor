@@ -1,4 +1,4 @@
-"""Diagnóstico semântico dos links ``{g|Encyclopedia:...}`` (lote 5).
+"""Diagnóstico semântico dos links ``{g|Encyclopedia:...}``.
 
 Ferramenta SOMENTE DE DIAGNÓSTICO (não bloqueia release, não grava
 project.json nem masters). Lê o input EN, o glossário e as duas trilhas
@@ -21,8 +21,7 @@ project.json nem masters). Lê o input EN, o glossário e as duas trilhas
     ``Resiliência`` para Toughness, termo EN na trilha Completa).
 
 Para evitar falsos positivos:
-  - só avalia chaves conhecidas (9 características, carreiras ``Career*``,
-    ``Bonus`` e ``ResistanceTest``);
+  - só avalia chaves conhecidas de características, perícias, carreiras e mecânicas;
   - links narrativos (ex.: EN ``{g|Encyclopedia:WarhammerFellowship}fellowship``
     em minúscula, usado como substantivo comum) não são cobrados quando o
     texto PT é apenas uma tradução narrativa;
@@ -49,6 +48,11 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import w40k_project as wp
+
+GROUP_NAMES_PT = {
+    "stat": "Características", "career": "Arquétipos",
+    "skill": "Perícias", "mechanic": "Mecânicas",
+}
 
 REASONS = (
     "link_trocado",
@@ -115,9 +119,72 @@ CAREER_DEFS: Dict[str, Dict[str, Any]] = {
     "CareerVanguardGlossary": {"term": "Vanguard", "pt": "Vanguarda"},
     "CareerVeteranGlossary": {"term": "Arch-Militant", "pt": "Arqui-Militante"},
     "CareerZealotGlossary": {"term": "Zealot", "pt": "Zelota"},
+    "CareerTiersGlossary": {"term": "Exemplar", "pt": "Exemplar"},
+}
+
+SKILL_DEFS = {
+    "SkillAthletics": ("Athletics", "Atletismo"),
+    "SkillAwareness": ("Awareness", "Alerta"),
+    "SkillCarouse": ("Carouse", "Farra"),
+    "SkillCoercion": ("Coercion", "Coerção"),
+    "SkillCommerce": ("Commerce", "Comércio"),
+    "SkillDemolition": ("Demolition", "Demolição"),
+    "SkillLogic": ("Logic", "Lógica"),
+    "SkillLoreImperium": ("Lore (Imperium)", "Conhecimento (Império)"),
+    "SkillLoreWarp": ("Lore (Warp)", "Conhecimento (Disformidade)"),
+    "SkillLoreXenos": ("Lore (Xenos)", "Conhecimento (Xenos)"),
+    "SkillMedicae": ("Medicae", "Medicae"),
+    "SkillPersuasion": ("Persuasion", "Persuasão"),
+    "SkillTechUse": ("Tech-Use", "Uso Tecnológico"),
+}
+
+# Exceções de localização por trilha. As demais carreiras continuam aceitando
+# o nome PT na Preservada (ex.: Supervisor e Oficial).
+PRESERVED_LABELS = {
+    "SkillLoreImperium": "Conhecimento (Imperium)",
+    "Deflection": "Deflection",
+    "CareerAdeptGlossary": "Operative",
+    "CareerBladedancerGlossary": "Bladedancer",
+    "CareerHunterGlossary": "Bounty Hunter",
+    "CareerTacticianGlossary": "Master Tactician",
 }
 
 MECHANIC_DEFS: Dict[str, Dict[str, Any]] = {
+    "Career": {"term": "archetype", "pt": "arquétipo"},
+    "Skills": {"term": "skill", "pt": "perícia"},
+    "SkillTestsGlossary": {"term": "skill test", "pt": "teste de perícia"},
+    "Test": {"term": "test", "pt": "teste"},
+    "CharacterLevel": {"term": "character level", "pt": "nível de personagem",
+                       "pt_accept": ("nível do personagem",)},
+    "DesperateMeasure": {"term": "desperate measure", "pt": "medida desesperada"},
+    "HeroicAct": {"term": "heroic act", "pt": "ato heroico"},
+    "MovementPoints": {"term": "movement point", "pt": "ponto de movimento",
+                       "en_accept": ("MP",), "pt_accept": ("PM",)},
+    "ActionPoints": {"term": "action point", "pt": "ponto de ação",
+                     "en_accept": ("AP",), "pt_accept": ("PA",)},
+    "DodgeGlossary": {"term": "Dodge", "pt": "Esquiva",
+                      "en_accept": ("dodged", "dodging"),
+                      "pt_accept": ("esquivar", "esquivar-se", "se esquivar", "se esquiva",
+                                    "esquivado", "esquivada", "esquivam", "esquive",
+                                    "esquivará", "esquivando-se")},
+    "DodgeReduction": {"term": "dodge reduction", "pt": "redução de esquiva"},
+    "Resolve": {"term": "Resolve", "pt": "Determinação"},
+    "Deflection": {"term": "Deflection", "pt": "Deflexão"},
+    "WarhammerArmourGlossary": {"term": "armour", "pt": "armadura"},
+    "ArmourPenetration": {"term": "armour penetration", "pt": "penetração de armadura"},
+    "Parry": {"term": "parry", "pt": "aparo", "en_accept": ("parries", "parried"),
+              "pt_accept": ("apara", "aparar", "aparado", "aparada")},
+    "ParryReduction": {"term": "parry reduction", "pt": "redução de aparo"},
+    "HitPoints": {"term": "wound", "pt": "ferimento"},
+    "TemporaryWounds": {"term": "temporary wound", "pt": "ferimento temporário"},
+    "MaxWounds": {"term": "maximum wound", "pt": "ferimento máximo"},
+    "PsyRating": {"term": "psy rating", "pt": "nível psíquico"},
+    "MomentumWithDetailsGlossary": {"term": "Momentum", "pt": "Ímpeto"},
+    "Round": {"term": "round", "pt": "rodada"},
+    "Turn": {"term": "turn", "pt": "turno"},
+    "ExtraTurn": {"term": "extra turn", "pt": "turno extra"},
+    "Penalty": {"term": "penalty", "pt": "penalidade", "en_accept": ("penalties",)},
+    "Characteristic": {"term": "characteristic", "pt": "característica"},
     "Bonus": {
         "term": "bonus", "pt": "bônus",
         "en_accept": ("bonus", "bonuses"),
@@ -235,7 +302,7 @@ def _load_glossary_terms(glossary_path: Optional[Path]) -> Dict[str, Dict[str, A
             continue
         en = entry.get("term_english")
         if isinstance(en, str) and en.strip():
-            out.setdefault(en.strip(), entry)
+            out.setdefault(en.strip().casefold(), entry)
     return out
 
 
@@ -254,7 +321,7 @@ def build_registry(glossary_path: Optional[Path] = None
                abbr: Iterable[str] = (), aliases: Iterable[str] = (),
                en_accept: Iterable[str] = (),
                pt_accept: Iterable[str] = ()) -> Dict[str, Any]:
-        g = gloss.get(term) or {}
+        g = gloss.get(term.casefold()) or {}
         g_pt = g.get("term_translated")
         pt_term = str(g_pt).strip() if isinstance(g_pt, str) and g_pt.strip() else pt
         return {
@@ -274,6 +341,8 @@ def build_registry(glossary_path: Optional[Path] = None
             d.get("aliases", ()))
     for key, d in CAREER_DEFS.items():
         registry[key] = _entry(key, "career", d["term"], d["pt"])
+    for key, (term, pt) in SKILL_DEFS.items():
+        registry[key] = _entry(key, "skill", term, pt)
     for key, d in MECHANIC_DEFS.items():
         registry[key] = _entry(
             key, "mechanic", d["term"], d["pt"],
@@ -320,7 +389,8 @@ def _is_term_link_en(entry: Dict[str, Any], display: str) -> bool:
             disp == a for a in entry["abbr"])
     if group == "career":
         return _canonical_en_match(disp, entry["term_en"])
-    return any(_fold(disp) == _fold(a) for a in entry.get("en_accept", ()))
+    return (_label_matches(disp, entry["term_en"]) or
+            any(_fold(disp) == _fold(a) for a in entry.get("en_accept", ())))
 
 
 def _swap_index(registry: Dict[str, Dict[str, Any]]
@@ -370,7 +440,7 @@ def _swap_match(display: str, own_key: str,
     # prioridade: característica > carreira > mecânica; depois nome da chave
     def rank(k: str) -> Tuple[int, str]:
         g = REGISTRY_GROUPS.get(k, "mechanic")
-        return ({"stat": 0, "career": 1, "mechanic": 2}.get(g, 3), k)
+        return ({"stat": 0, "career": 1, "skill": 2, "mechanic": 3}.get(g, 4), k)
     return sorted(owners, key=rank)[0]
 
 
@@ -412,6 +482,7 @@ def _similar_to_canonical(display: str, entry: Dict[str, Any]) -> bool:
 REGISTRY_GROUPS: Dict[str, str] = {
     **{k: "stat" for k in STAT_DEFS},
     **{k: "career" for k in CAREER_DEFS},
+    **{k: "skill" for k in SKILL_DEFS},
     **{k: "mechanic" for k in MECHANIC_DEFS},
 }
 
@@ -455,18 +526,20 @@ def _classify(entry: Dict[str, Any], display: str, en_display: Optional[str],
     if entry["group"] == "stat" and _strip_markup(en_display or "") in entry["abbr"] \
             and _label_matches(disp, entry["term_pt"]):
         return ("variante", entry["abbr"][0], None)
-    # 1) PT canônico / plural / abreviação canônica da própria chave
-    if _accepted_pt(entry, disp):
+    locked = PRESERVED_LABELS.get(key) if track == wp.TRACK_PRESERVED else None
+    if locked and _label_matches(disp, locked):
+        return None
+    if not locked and _accepted_pt(entry, disp):
         return None
     # carreira EN preservada na Preservada (ou preserve=False da trilha EN)
-    if entry["group"] == "career" and track == wp.TRACK_PRESERVED \
+    if not locked and entry["group"] == "career" and track == wp.TRACK_PRESERVED \
             and _label_matches(disp, entry["term_en"]):
         return None
 
-    expected = entry["term_pt"]
+    expected = locked or entry["term_pt"]
     if entry["group"] == "stat" and entry.get("abbr"):
         expected = f"{entry['term_pt']} ({'/'.join(entry['abbr'])})"
-    if entry["group"] == "career" and track == wp.TRACK_PRESERVED:
+    if not locked and entry["group"] == "career" and track == wp.TRACK_PRESERVED:
         expected = f"{entry['term_en']} (ou {entry['term_pt']} na Preservada)"
 
     # Mostrar o rótulo da chave atual, não da chave detectada na troca.
@@ -489,6 +562,8 @@ def _classify(entry: Dict[str, Any], display: str, en_display: Optional[str],
     if entry["group"] == "career" and track == wp.TRACK_FULL \
             and _label_matches(disp, entry["term_en"]):
         return ("glossary_mismatch", expected, None)
+    if entry["group"] in ("skill", "mechanic") and _label_matches(disp, entry["term_en"]):
+        return ("glossary_mismatch", expected, None)
     if entry["group"] == "mechanic" and any(
             _fold(disp) == _fold(a) for a in entry.get("en_accept", ())):
         return ("glossary_mismatch", expected, None)
@@ -502,7 +577,8 @@ def diagnose_strings(en_strings: Dict[str, Dict[str, Any]],
                      pt_strings: Dict[str, Dict[str, Any]],
                      track: str,
                      registry: Optional[Dict[str, Dict[str, Any]]] = None,
-                     glossary_path: Optional[Path] = None
+                     glossary_path: Optional[Path] = None,
+                     group: Optional[str] = None
                      ) -> Dict[str, Any]:
     """Diagnostica uma trilha já carregada (função pura, sem I/O)."""
     registry = registry or build_registry(glossary_path)
@@ -527,7 +603,7 @@ def diagnose_strings(en_strings: Dict[str, Dict[str, Any]],
 
         for ln in links:
             key = ln["key"]
-            if key not in registry:
+            if key not in registry or (group and registry[key]["group"] != group):
                 continue
             total_links += 1
             idx = pt_seen.get(key, 0)
@@ -544,6 +620,7 @@ def diagnose_strings(en_strings: Dict[str, Dict[str, Any]],
                 "uuid_short": uuid[:8],
                 "track": track,
                 "reason": reason,
+                "group": registry[key]["group"],
                 "key": key,
                 "display": _strip_markup(ln["display"]),
                 "expected": expected,
@@ -577,7 +654,8 @@ def diagnose_strings(en_strings: Dict[str, Dict[str, Any]],
 def diagnose_paths(en_path: Path,
                    track_paths: Dict[str, Path],
                    glossary_path: Optional[Path] = None,
-                   tracks: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+                   tracks: Optional[Iterable[str]] = None,
+                   group: Optional[str] = None) -> Dict[str, Any]:
     """Diagnóstico a partir de caminhos (input EN + trilhas)."""
     en_path = Path(en_path)
     if not en_path.is_file():
@@ -601,7 +679,7 @@ def diagnose_paths(en_path: Path,
         if not path.is_file():
             raise wp.ProjectError(f"Trilha {track} não encontrada: {path}")
         pt_strings = wp.load_localization(path)["strings"]
-        rep = diagnose_strings(en_strings, pt_strings, track, registry)
+        rep = diagnose_strings(en_strings, pt_strings, track, registry, group=group)
         result["tracks"][track] = rep
         for r in REASONS:
             result["counts"][r] += rep["counts"][r]
@@ -613,7 +691,8 @@ def diagnose_paths(en_path: Path,
 
 def diagnose_project(project: wp.Project,
                      tracks: Optional[Iterable[str]] = None,
-                     glossary_path: Optional[Path] = None) -> Dict[str, Any]:
+                     glossary_path: Optional[Path] = None,
+                     group: Optional[str] = None) -> Dict[str, Any]:
     """Diagnóstico de um Project (ambas as trilhas por padrão). Somente leitura."""
     en_path = project.input_path()
     if en_path is None or not en_path.is_file():
@@ -629,7 +708,7 @@ def diagnose_project(project: wp.Project,
         import w40k_preflight as _pf
         glossary_path = _pf.resolve_glossary_path(
             project, repo_root=Path(__file__).resolve().parent)
-    result = diagnose_paths(en_path, track_paths, glossary_path, tracks)
+    result = diagnose_paths(en_path, track_paths, glossary_path, tracks, group=group)
     result["project"] = str(project.root)
     return result
 
@@ -640,7 +719,7 @@ def diagnose_project(project: wp.Project,
 
 def format_report(report: Dict[str, Any], limit: int = 0) -> str:
     lines: List[str] = []
-    lines.append("=== Diagnóstico semântico Encyclopedia (lote 5) ===")
+    lines.append("=== Diagnóstico semântico Encyclopedia ===")
     if report.get("project"):
         lines.append(f"Projeto: {report['project']}")
     lines.append(f"Glossário: {report.get('glossary') or '(não encontrado)'}")
@@ -680,6 +759,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--glossary", "-g", default=None, help="glossary.json")
     ap.add_argument("--track", choices=("both", "preserved", "full"),
                     default="both")
+    ap.add_argument("--group", choices=tuple(GROUP_NAMES_PT), help="Filtrar grupo de links")
     ap.add_argument("--json", action="store_true", help="Saída JSON completa")
     ap.add_argument("--limit", type=int, default=0,
                     help="Limitar linhas impressas por trilha (0 = todas)")
@@ -690,7 +770,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             project = wp.Project.open(args.project, read_only=True)
             tracks = None if args.track == "both" else [args.track]
             report = diagnose_project(
-                project, tracks=tracks,
+                project, tracks=tracks, group=args.group,
                 glossary_path=Path(args.glossary) if args.glossary else None)
         elif args.input and (args.preserved or args.full):
             tp = {}
@@ -702,7 +782,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             report = diagnose_paths(
                 Path(args.input), tp,
                 Path(args.glossary) if args.glossary else None,
-                tracks=tracks)
+                tracks=tracks, group=args.group)
         else:
             ap.error("informe --project OU --input com --preserved/--full")
             return 2
