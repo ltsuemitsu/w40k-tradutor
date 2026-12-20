@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
 )
 
 import w40k_audit as au
+import w40k_encyclopedia as enc
 import w40k_glossary as gl
 import w40k_patch as pch
 import w40k_preflight as pf
@@ -3303,6 +3304,184 @@ class EditStringDialog(QDialog):
         return self.pt_edit.toPlainText()
 
 
+class EncyclopediaWorker(QThread):
+    """Roda o diagnóstico semântico dos links Encyclopedia fora da UI."""
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, project: wp.Project, tracks: Optional[list] = None,
+                 parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._project = project
+        self._tracks = tracks
+
+    def run(self) -> None:  # pragma: no cover - exercitado no smoke offscreen
+        try:
+            report = enc.diagnose_project(self._project, tracks=self._tracks)
+        except Exception as exc:  # nunca derrubar a UI por análise
+            self.failed.emit(str(exc))
+            return
+        self.finished_ok.emit(report)
+
+
+class EncyclopediaDiagnosticDialog(QDialog):
+    """Diagnóstico semântico dos links ``{g|Encyclopedia:...}`` (lote 5).
+
+    Somente leitura: não grava project.json/masters e não bloqueia release.
+    """
+
+    def __init__(self, project: wp.Project, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.project = project
+        self.report: Optional[dict] = None
+        self._worker: Optional[EncyclopediaWorker] = None
+
+        self.setWindowTitle("Diagnóstico Encyclopedia")
+        self.setMinimumSize(940, 640)
+        layout = QVBoxLayout(self)
+
+        title = QLabel("Diagnóstico semântico — links Encyclopedia")
+        title.setObjectName("title")
+        layout.addWidget(title)
+        hint = QLabel(
+            "Detecta links trocados entre características e carreiras / bônus "
+            "/ testes de resistência, abreviação incorreta, variantes e "
+            "divergência do glossário. É grátis, somente leitura: não grava "
+            "nada e não bloqueia a release.")
+        hint.setObjectName("subtitle")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("Trilhas:"))
+        self.track_combo = QComboBox()
+        self.track_combo.addItem("Ambas (Preservada + Completa)", None)
+        for track in (wp.TRACK_PRESERVED, wp.TRACK_FULL):
+            tp = project.track_path(track)
+            if tp is not None and tp.is_file():
+                self.track_combo.addItem(rl.TRACK_NAMES_PT[track], track)
+        controls.addWidget(self.track_combo)
+        self.btn_run = QPushButton("🔎 Rodar diagnóstico (grátis)")
+        self.btn_run.setObjectName("primary")
+        self.btn_run.clicked.connect(self._run_diag)
+        controls.addWidget(self.btn_run)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+
+        self.counts_label = QLabel("Diagnóstico ainda não executado.")
+        self.counts_label.setObjectName("cardBody")
+        self.counts_label.setWordWrap(True)
+        layout.addWidget(self.counts_label)
+
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(QLabel("Mostrar:"))
+        self.filter_combo = QComboBox()
+        self.filter_combo.addItem("Todos os motivos", None)
+        for reason in enc.REASONS:
+            self.filter_combo.addItem(enc.REASON_NAMES_PT[reason], reason)
+        self.filter_combo.currentIndexChanged.connect(self._fill_table)
+        filter_row.addWidget(self.filter_combo)
+        filter_row.addStretch(1)
+        layout.addLayout(filter_row)
+
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(
+            ["Trilha", "UUID", "Motivo", "Chave", "Exibe", "Esperado",
+             "Contexto (PT)"])
+        self.table.horizontalHeader().setSectionResizeMode(
+            6, QHeaderView.Stretch)
+        self.table.setAlternatingRowColors(True)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        layout.addWidget(self.table, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        inp = project.input_path()
+        if inp is None or not inp.is_file():
+            self.btn_run.setEnabled(False)
+            self.counts_label.setText(
+                "Input EN não registrado/encontrado — necessário para o "
+                "diagnóstico semântico.")
+
+    def reject(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self.counts_label.setText("Aguarde a conclusão da análise para fechar.")
+            return
+        super().reject()
+
+    def _run_diag(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self.btn_run.setEnabled(False)
+        self.btn_run.setText("Analisando…")
+        self.track_combo.setEnabled(False)
+        track = self.track_combo.currentData()
+        tracks = None if track is None else [track]
+        self._worker = EncyclopediaWorker(self.project, tracks, self)
+        self._worker.finished_ok.connect(self._fill_report)
+        self._worker.failed.connect(self._on_error)
+        self._worker.finished.connect(lambda: self.track_combo.setEnabled(True))
+        self._worker.start()
+
+    def _on_error(self, message: str) -> None:
+        self.btn_run.setEnabled(True)
+        self.btn_run.setText("🔎 Rodar diagnóstico (grátis)")
+        QMessageBox.warning(self, "Falha no diagnóstico", message)
+
+    def _fill_report(self, report: dict) -> None:
+        self.report = report
+        self.btn_run.setEnabled(True)
+        self.btn_run.setText("🔎 Rodar diagnóstico novamente")
+        parts = []
+        for track, rep in report.get("tracks", {}).items():
+            c = rep["counts"]
+            parts.append(
+                f"{rl.TRACK_NAMES_PT.get(track, track)}: {rep['total_findings']} "
+                f"achados em {rep['total_links']} links "
+                f"(trocados={c['link_trocado']}, "
+                f"abrev.={c['abreviatura_incorreta']}, "
+                f"variantes={c['variante']}, "
+                f"glossário={c['glossary_mismatch']})")
+        self.counts_label.setText(
+            f"{report.get('total_findings', 0)} achado(s) no total.\n"
+            + "\n".join(parts) +
+            "\nDiagnóstico apenas informativo — não bloqueia a release.")
+        self._fill_table()
+
+    def _fill_table(self) -> None:
+        if self.report is None:
+            return
+        reason = self.filter_combo.currentData()
+        rows = []
+        for track in (wp.TRACK_PRESERVED, wp.TRACK_FULL):
+            rep = self.report.get("tracks", {}).get(track)
+            if not rep:
+                continue
+            for f in rep["findings"]:
+                if reason is None or f["reason"] == reason:
+                    rows.append(f)
+        self.table.setRowCount(0)
+        for f in rows:
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            self.table.setItem(row, 0, QTableWidgetItem(
+                rl.TRACK_NAMES_PT.get(f["track"], f["track"])))
+            self.table.setItem(row, 1, QTableWidgetItem(f["uuid"]))
+            self.table.setItem(row, 2, QTableWidgetItem(
+                enc.REASON_NAMES_PT.get(f["reason"], f["reason"])))
+            self.table.setItem(row, 3, QTableWidgetItem(f["key"]))
+            disp = QTableWidgetItem(f["display"])
+            disp.setToolTip(f.get("message", ""))
+            self.table.setItem(row, 4, disp)
+            self.table.setItem(row, 5, QTableWidgetItem(f["expected"]))
+            ctx = QTableWidgetItem(f["window"][:400])
+            ctx.setToolTip(f["window"])
+            self.table.setItem(row, 6, ctx)
+
+
 class AuditDialog(QDialog):
     """② Corrigir & Auditar: auditoria grátis, tabela EN×PT, retradução
     dos selecionados e edição manual — tudo com backup."""
@@ -3344,6 +3523,12 @@ class AuditDialog(QDialog):
         self.btn_audit.setObjectName("primary")
         self.btn_audit.clicked.connect(self._run_audit)
         controls.addWidget(self.btn_audit)
+        self.btn_encyclopedia = QPushButton("🔎 Diagnóstico Encyclopedia")
+        self.btn_encyclopedia.setToolTip(
+            "Diagnóstico semântico dos links Encyclopedia (somente leitura, "
+            "não bloqueia release)")
+        self.btn_encyclopedia.clicked.connect(self._open_encyclopedia_diag)
+        controls.addWidget(self.btn_encyclopedia)
         controls.addStretch(1)
         layout.addLayout(controls)
 
@@ -3441,6 +3626,11 @@ class AuditDialog(QDialog):
                 "Nenhum output em output/ — conclua ① Nova Tradução primeiro.")
 
     # ── auditoria ───────────────────────────────────────────────────────
+
+    def _open_encyclopedia_diag(self) -> None:
+        dialog = EncyclopediaDiagnosticDialog(self.project, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _current_track(self) -> str:
         return self.track_combo.currentData() or wp.TRACK_PRESERVED
