@@ -482,19 +482,28 @@ class TestRtGlossaryProperNouns(unittest.TestCase):
                 self.assertTrue(t["preserve"] and t["inline"])
                 self.assertEqual(tradutor.entry_gender(t), gender)
 
-    def test_fellowship_training_translates_on_both_tracks(self):
+    def test_characteristic_training_translates_on_both_tracks(self):
         import tradutor
         path = Path(__file__).resolve().parent.parent / "glossary.json"
         sg = tradutor.SmartGlossary(str(path), preserve_mode="preserve")
-        for en, pt in (("Fellowship", "Aptidão Social"),
-                       ("Characteristic Training: Fellowship",
-                        "Treinamento de Característica: Aptidão Social")):
+        stats = {
+            "Weapon Skill": "Habilidade com Armas", "Ballistic Skill": "Habilidade Balística",
+            "Strength": "Força", "Toughness": "Resistência", "Agility": "Agilidade",
+            "Intelligence": "Inteligência", "Perception": "Percepção",
+            "Willpower": "Força de Vontade", "Fellowship": "Aptidão Social",
+        }
+        training = {f"Characteristic Training: {en}": f"Treinamento de Característica: {pt}"
+                    for en, pt in stats.items()}
+        mapping = sg.en_to_pt_map()
+        for en, pt in {**stats, **training}.items():
             with self.subTest(en):
                 entry = sg.entries[en.lower()]
                 self.assertEqual(entry["term_translated"], pt)
+                self.assertEqual(entry["category"], "concept")
+                self.assertFalse(entry["preserve"])
                 self.assertTrue(entry["inline"])
                 self.assertFalse(sg.should_preserve(en))
-                self.assertEqual(tradutor.fullize_text(en, sg.en_to_pt_map()), pt)
+                self.assertEqual(tradutor.fullize_text(en, mapping), pt)
 
     def test_rogue_trader_is_mercador_rogue(self):
         terms = self._terms()
