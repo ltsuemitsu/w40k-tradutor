@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
 )
 
 import w40k_audit as au
+import w40k_contributor as contrib
 import w40k_encyclopedia as enc
 import w40k_mechanics as mechanics
 import w40k_glossary as gl
@@ -3504,6 +3505,262 @@ class EncyclopediaDiagnosticDialog(QDialog):
             self.table.setItem(row, 6, ctx)
 
 
+class ContributorWorker(QThread):
+    """Roda a comparação read-only do pacote do colaborador fora da UI."""
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, project: wp.Project, contributor: str,
+                 previous: Optional[str] = None, tracks: Optional[list] = None,
+                 parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._project = project
+        self._contributor = contributor
+        self._previous = previous or None
+        self._tracks = tracks
+
+    def run(self) -> None:  # pragma: no cover - exercitado no smoke offscreen
+        try:
+            report = contrib.compare_project(
+                self._project, self._contributor,
+                previous_path=self._previous, tracks=self._tracks)
+        except Exception as exc:  # nunca derrubar a UI por análise
+            self.failed.emit(str(exc))
+            return
+        self.finished_ok.emit(report)
+
+
+class ContributorCompareDialog(QDialog):
+    """Compara um enGB.json externo de colaborador com o projeto.
+
+    Somente leitura: o arquivo escolhido nunca é importado/copiado, nada é
+    gravado no projeto e o resultado não bloqueia a release.
+    """
+
+    def __init__(self, project: wp.Project, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.project = project
+        self.report: Optional[dict] = None
+        self._worker: Optional[ContributorWorker] = None
+        self._pick_dir = str(Path(project.root).resolve().parent)
+
+        self.setWindowTitle("Comparar colaborador")
+        self.setMinimumSize(1080, 700)
+        layout = QVBoxLayout(self)
+
+        title = QLabel("Comparação de colaborador — QA somente leitura")
+        title.setObjectName("title")
+        layout.addWidget(title)
+        hint = QLabel(
+            "Escolha o enGB.json externo enviado pelo colaborador. O arquivo "
+            "nunca é importado nem copiado, e nada é gravado no projeto. "
+            "Opcionalmente indique o pacote anterior do mesmo colaborador para "
+            "isolar as edições próprias da linhagem. Diagnóstico informativo: "
+            "não bloqueia a release.")
+        hint.setObjectName("subtitle")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        file_row = QHBoxLayout()
+        file_row.addWidget(QLabel("Colaborador:"))
+        self.contrib_edit = QLineEdit()
+        self.contrib_edit.setReadOnly(True)
+        self.contrib_edit.setPlaceholderText(
+            "Escolha o enGB.json externo do colaborador…")
+        file_row.addWidget(self.contrib_edit, 1)
+        self.btn_pick_contrib = QPushButton("Escolher arquivo…")
+        self.btn_pick_contrib.clicked.connect(self._pick_contributor)
+        file_row.addWidget(self.btn_pick_contrib)
+        layout.addLayout(file_row)
+
+        prev_row = QHBoxLayout()
+        prev_row.addWidget(QLabel("Anterior (opcional):"))
+        self.previous_edit = QLineEdit()
+        self.previous_edit.setReadOnly(True)
+        self.previous_edit.setPlaceholderText(
+            "(opcional) pacote anterior do mesmo colaborador")
+        prev_row.addWidget(self.previous_edit, 1)
+        self.btn_pick_previous = QPushButton("Escolher anterior…")
+        self.btn_pick_previous.clicked.connect(self._pick_previous)
+        prev_row.addWidget(self.btn_pick_previous)
+        self.btn_clear_previous = QPushButton("Limpar")
+        self.btn_clear_previous.clicked.connect(self._clear_previous)
+        prev_row.addWidget(self.btn_clear_previous)
+        layout.addLayout(prev_row)
+
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("Comparar com:"))
+        self.scope_combo = QComboBox()
+        self.scope_combo.addItem("Ambas (Preservada + Completa)", None)
+        for track in (wp.TRACK_PRESERVED, wp.TRACK_FULL):
+            tp = project.track_path(track)
+            if tp is not None and tp.is_file():
+                self.scope_combo.addItem(rl.TRACK_NAMES_PT[track], track)
+        controls.addWidget(self.scope_combo)
+        self.btn_run = QPushButton("🔎 Analisar colaborador (grátis)")
+        self.btn_run.setObjectName("primary")
+        self.btn_run.clicked.connect(self._run_analysis)
+        controls.addWidget(self.btn_run)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+
+        self.counts_label = QLabel("Análise ainda não executada.")
+        self.counts_label.setObjectName("cardBody")
+        self.counts_label.setWordWrap(True)
+        layout.addWidget(self.counts_label)
+
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(QLabel("Mostrar:"))
+        self.filter_combo = QComboBox()
+        self.filter_combo.addItem("Todos os grupos", None)
+        for group in contrib.GROUPS:
+            self.filter_combo.addItem(contrib.GROUP_NAMES_PT[group], group)
+        self.filter_combo.currentIndexChanged.connect(self._fill_table)
+        filter_row.addWidget(self.filter_combo)
+        filter_row.addStretch(1)
+        layout.addLayout(filter_row)
+
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(
+            ["Trilha", "UUID", "Categoria", "Exibe (colaborador)",
+             "Nosso master", "Esperado", "Contexto"])
+        self.table.horizontalHeader().setSectionResizeMode(
+            6, QHeaderView.Stretch)
+        self.table.setAlternatingRowColors(True)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        layout.addWidget(self.table, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        inp = project.input_path()
+        if inp is None or not inp.is_file():
+            self.btn_run.setEnabled(False)
+            self.counts_label.setText(
+                "Input EN não registrado/encontrado — necessário para a "
+                "comparação com o colaborador.")
+        elif self.scope_combo.count() == 1:
+            self.btn_run.setEnabled(False)
+            self.counts_label.setText(
+                "Nenhum master de trilha encontrado — necessário para a "
+                "comparação com o colaborador.")
+
+    # ── arquivos externos (nunca copiados para o projeto) ──────────────
+
+    def set_files(self, contributor: Optional[str],
+                  previous: Optional[str] = None) -> None:
+        """Preenche os caminhos sem abrir diálogo (usado em testes/smoke)."""
+        self.contrib_edit.setText(str(contributor) if contributor else "")
+        self.previous_edit.setText(str(previous) if previous else "")
+
+    def _pick_contributor(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Escolher enGB.json do colaborador (arquivo externo)",
+            self._pick_dir, "Arquivos JSON (*.json);;Todos os arquivos (*)")
+        if path:
+            self.contrib_edit.setText(path)
+            self._pick_dir = str(Path(path).parent)
+
+    def _pick_previous(self) -> None:
+        current = self.contrib_edit.text().strip()
+        start = str(Path(current).parent) if current else self._pick_dir
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Escolher enGB.json do contribuinte anterior (opcional)",
+            start, "Arquivos JSON (*.json);;Todos os arquivos (*)")
+        if path:
+            self.previous_edit.setText(path)
+
+    def _clear_previous(self) -> None:
+        self.previous_edit.setText("")
+
+    # ── análise ─────────────────────────────────────────────────────────
+
+    def reject(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self.counts_label.setText(
+                "Aguarde a conclusão da análise para fechar.")
+            return
+        super().reject()
+
+    def _run_analysis(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        path = self.contrib_edit.text().strip()
+        if not path:
+            QMessageBox.information(
+                self, "Escolha o arquivo",
+                "Escolha o enGB.json externo do colaborador — o arquivo é "
+                "apenas lido e nunca importado para o projeto.")
+            return
+        if not Path(path).is_file():
+            QMessageBox.warning(
+                self, "Arquivo não encontrado",
+                f"Arquivo do colaborador não encontrado:\n{path}")
+            return
+        previous = self.previous_edit.text().strip() or None
+        if previous and not Path(previous).is_file():
+            QMessageBox.warning(
+                self, "Arquivo não encontrado",
+                f"Arquivo do contribuinte anterior não encontrado:\n{previous}")
+            return
+        self.btn_run.setEnabled(False)
+        self.btn_run.setText("Analisando…")
+        self.scope_combo.setEnabled(False)
+        track = self.scope_combo.currentData()
+        tracks = None if track is None else [track]
+        self._worker = ContributorWorker(self.project, path, previous, tracks,
+                                         self)
+        self._worker.finished_ok.connect(self._fill_report)
+        self._worker.failed.connect(self._on_error)
+        for control in (self.scope_combo, self.btn_pick_contrib,
+                        self.btn_pick_previous, self.btn_clear_previous):
+            control.setEnabled(False)
+            self._worker.finished.connect(lambda widget=control: widget.setEnabled(True))
+        self._worker.start()
+
+    def _on_error(self, message: str) -> None:
+        self.btn_run.setEnabled(True)
+        self.btn_run.setText("🔎 Analisar colaborador (grátis)")
+        QMessageBox.warning(self, "Falha na comparação", message)
+
+    def _fill_report(self, report: dict) -> None:
+        self.report = report
+        self.btn_run.setEnabled(True)
+        self.btn_run.setText("🔎 Analisar novamente")
+        lines = contrib.summary_lines(report, compact=True)
+        lines.append("Somente leitura — nada foi gravado no projeto; "
+                     "diagnóstico informativo, não bloqueia a release.")
+        self.counts_label.setText("\n".join(lines))
+        self._fill_table()
+
+    def _fill_table(self) -> None:
+        if self.report is None:
+            return
+        group = self.filter_combo.currentData()
+        rows = [f for f in self.report.get("findings", [])
+                if group is None or f["group"] == group]
+        self.table.setRowCount(0)
+        for f in rows:
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            track = (rl.TRACK_NAMES_PT.get(f["track"], f["track"])
+                     if f["track"] else "—")
+            self.table.setItem(row, 0, QTableWidgetItem(track))
+            self.table.setItem(row, 1, QTableWidgetItem(f["uuid"]))
+            self.table.setItem(row, 2, QTableWidgetItem(
+                contrib.GROUP_NAMES_PT.get(f["group"], f["group"])))
+            disp = QTableWidgetItem(f["display"][:400])
+            disp.setToolTip(f.get("message") or f["display"])
+            self.table.setItem(row, 3, disp)
+            self.table.setItem(row, 4, QTableWidgetItem(f["master"][:400]))
+            self.table.setItem(row, 5, QTableWidgetItem(f["expected"][:400]))
+            ctx = QTableWidgetItem(f["window"][:400])
+            ctx.setToolTip(f.get("window") or "")
+            self.table.setItem(row, 6, ctx)
+
+
 class AuditDialog(QDialog):
     """② Corrigir & Auditar: auditoria grátis, tabela EN×PT, retradução
     dos selecionados e edição manual — tudo com backup."""
@@ -3554,6 +3811,12 @@ class AuditDialog(QDialog):
         self.btn_mechanics = QPushButton("Diagnóstico mecânico")
         self.btn_mechanics.clicked.connect(self._open_mechanics_diag)
         controls.addWidget(self.btn_mechanics)
+        self.btn_contributor = QPushButton("Comparar colaborador")
+        self.btn_contributor.setToolTip(
+            "Compara um enGB.json externo de colaborador com o projeto "
+            "(somente leitura, não bloqueia release)")
+        self.btn_contributor.clicked.connect(self._open_contributor_diag)
+        controls.addWidget(self.btn_contributor)
         controls.addStretch(1)
         layout.addLayout(controls)
 
@@ -3659,6 +3922,11 @@ class AuditDialog(QDialog):
 
     def _open_mechanics_diag(self) -> None:
         dialog = EncyclopediaDiagnosticDialog(self.project, self, diagnostic=mechanics)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _open_contributor_diag(self) -> None:
+        dialog = ContributorCompareDialog(self.project, self)
         dialog.exec()
         dialog.deleteLater()
 
