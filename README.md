@@ -312,6 +312,24 @@ Na GUI: **② Corrigir & Auditar → 🔎 Diagnóstico Encyclopedia**. Combine o
 de motivo e grupo. Na CLI, `--group` aceita `stat`, `skill`, `career` ou `mechanic`.
 Filtrar por grupo não desativa a detecção de trocas com os outros grupos.
 
+### Diagnóstico mecânico (EN × PT)
+
+Em **② Corrigir & Auditar → Diagnóstico mecânico**, selecione a trilha e rode a
+análise. Filtre os alertas por grupo e motivo. Passe o mouse sobre **Exibe**
+para conferir o inglês e sobre **Contexto** para ver a tradução completa.
+
+```bash
+py -3 w40k_mechanics.py --project D:\Translator40k\RogueTrader
+py -3 w40k_mechanics.py --project D:\Translator40k\RogueTrader --track full --json
+```
+
+Compara pares de UUIDs e ignora entradas vazias ou marcadas `[obsolete]`.
+Verifica links, formatação, números, operadores, siglas, turnos e rodadas,
+variantes fora de links e confusão entre lesões e ferimentos. As regras de
+vocabulário seguem as convenções de Rogue Trader. São indícios para revisão,
+não uma prova de equivalência matemática ou de erro de tradução. Não altera
+arquivos, não usa API e não interfere no bloqueio de publicação.
+
 Detalhes de desenho: [`SCENARIOS.md`](SCENARIOS.md) e
 [`GUI_REDESIGN.md`](GUI_REDESIGN.md) (spec do redesign v2).
 

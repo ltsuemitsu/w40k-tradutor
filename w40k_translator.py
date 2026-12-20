@@ -62,6 +62,7 @@ from PySide6.QtWidgets import (
 
 import w40k_audit as au
 import w40k_encyclopedia as enc
+import w40k_mechanics as mechanics
 import w40k_glossary as gl
 import w40k_patch as pch
 import w40k_preflight as pf
@@ -3310,14 +3311,15 @@ class EncyclopediaWorker(QThread):
     failed = Signal(str)
 
     def __init__(self, project: wp.Project, tracks: Optional[list] = None,
-                 parent: Optional[QWidget] = None):
+                 parent: Optional[QWidget] = None, *, diagnostic=enc):
         super().__init__(parent)
+        self._diagnostic = diagnostic
         self._project = project
         self._tracks = tracks
 
     def run(self) -> None:  # pragma: no cover - exercitado no smoke offscreen
         try:
-            report = enc.diagnose_project(self._project, tracks=self._tracks)
+            report = self._diagnostic.diagnose_project(self._project, tracks=self._tracks)
         except Exception as exc:  # nunca derrubar a UI por análise
             self.failed.emit(str(exc))
             return
@@ -3330,8 +3332,10 @@ class EncyclopediaDiagnosticDialog(QDialog):
     Somente leitura: não grava project.json/masters e não bloqueia release.
     """
 
-    def __init__(self, project: wp.Project, parent: Optional[QWidget] = None):
+    def __init__(self, project: wp.Project, parent: Optional[QWidget] = None,
+                 *, diagnostic=enc):
         super().__init__(parent)
+        self.diagnostic = diagnostic
         self.project = project
         self.report: Optional[dict] = None
         self._worker: Optional[EncyclopediaWorker] = None
@@ -3348,6 +3352,12 @@ class EncyclopediaDiagnosticDialog(QDialog):
             "Aponta possíveis trocas, abreviações incorretas, variantes e "
             "divergência do glossário. É grátis, somente leitura: não grava "
             "nada e não bloqueia a release.")
+        if diagnostic is mechanics:
+            self.setWindowTitle("Diagnóstico mecânico")
+            title.setText("Mecânicas — comparação EN × PT")
+            hint.setText("Revise números, sinais, siglas, formatação e termos em contexto. "
+                         "Passe o mouse sobre Exibe para ler o original. Somente leitura, "
+                         "sem bloqueio de publicação. Textos [obsolete] são ignorados.")
         hint.setObjectName("subtitle")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -3377,13 +3387,13 @@ class EncyclopediaDiagnosticDialog(QDialog):
         filter_row.addWidget(QLabel("Mostrar:"))
         self.filter_combo = QComboBox()
         self.filter_combo.addItem("Todos os motivos", None)
-        for reason in enc.REASONS:
-            self.filter_combo.addItem(enc.REASON_NAMES_PT[reason], reason)
+        for reason in diagnostic.REASONS:
+            self.filter_combo.addItem(diagnostic.REASON_NAMES_PT[reason], reason)
         self.filter_combo.currentIndexChanged.connect(self._fill_table)
         filter_row.addWidget(self.filter_combo)
         self.group_combo = QComboBox()
         self.group_combo.addItem("Todos os grupos", None)
-        for key, label in enc.GROUP_NAMES_PT.items():
+        for key, label in diagnostic.GROUP_NAMES_PT.items():
             self.group_combo.addItem(label, key)
         self.group_combo.currentIndexChanged.connect(self._fill_table)
         filter_row.addWidget(self.group_combo)
@@ -3428,7 +3438,7 @@ class EncyclopediaDiagnosticDialog(QDialog):
         self.track_combo.setEnabled(False)
         track = self.track_combo.currentData()
         tracks = None if track is None else [track]
-        self._worker = EncyclopediaWorker(self.project, tracks, self)
+        self._worker = EncyclopediaWorker(self.project, tracks, self, diagnostic=self.diagnostic)
         self._worker.finished_ok.connect(self._fill_report)
         self._worker.failed.connect(self._on_error)
         self._worker.finished.connect(lambda: self.track_combo.setEnabled(True))
@@ -3446,6 +3456,10 @@ class EncyclopediaDiagnosticDialog(QDialog):
         parts = []
         for track, rep in report.get("tracks", {}).items():
             c = rep["counts"]
+            if self.diagnostic is mechanics:
+                parts.append(f"{rl.TRACK_NAMES_PT.get(track, track)}: {rep['total_findings']} "
+                             f"alertas em {rep['total_strings']} textos pareados")
+                continue
             parts.append(
                 f"{rl.TRACK_NAMES_PT.get(track, track)}: {rep['total_findings']} "
                 f"achados em {rep['total_links']} links "
@@ -3479,7 +3493,7 @@ class EncyclopediaDiagnosticDialog(QDialog):
                 rl.TRACK_NAMES_PT.get(f["track"], f["track"])))
             self.table.setItem(row, 1, QTableWidgetItem(f["uuid"]))
             self.table.setItem(row, 2, QTableWidgetItem(
-                enc.REASON_NAMES_PT.get(f["reason"], f["reason"])))
+                self.diagnostic.REASON_NAMES_PT.get(f["reason"], f["reason"])))
             self.table.setItem(row, 3, QTableWidgetItem(f["key"]))
             disp = QTableWidgetItem(f["display"])
             disp.setToolTip(f.get("message", ""))
@@ -3537,6 +3551,9 @@ class AuditDialog(QDialog):
             "não bloqueia release)")
         self.btn_encyclopedia.clicked.connect(self._open_encyclopedia_diag)
         controls.addWidget(self.btn_encyclopedia)
+        self.btn_mechanics = QPushButton("Diagnóstico mecânico")
+        self.btn_mechanics.clicked.connect(self._open_mechanics_diag)
+        controls.addWidget(self.btn_mechanics)
         controls.addStretch(1)
         layout.addLayout(controls)
 
@@ -3637,6 +3654,11 @@ class AuditDialog(QDialog):
 
     def _open_encyclopedia_diag(self) -> None:
         dialog = EncyclopediaDiagnosticDialog(self.project, self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _open_mechanics_diag(self) -> None:
+        dialog = EncyclopediaDiagnosticDialog(self.project, self, diagnostic=mechanics)
         dialog.exec()
         dialog.deleteLater()
 
