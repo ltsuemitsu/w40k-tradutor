@@ -1,7 +1,7 @@
 {
   "metadata": {
     "version": "2.1",
-    "updated_at": "2026-12-20T01:36:05",
+    "updated_at": "2026-12-20T09:24:09",
     "total_terms": 2971,
     "name": "Rogue Trader",
     "game": "rogue_trader",
@@ -9606,7 +9606,7 @@
     },
     {
       "term_english": "Steel Resolve",
-      "term_translated": "Resolução de Aço",
+      "term_translated": "Determinação de Aço",
       "category": "talent",
       "preserve": true,
       "source": "wh40k_wiki",
@@ -24038,7 +24038,7 @@
     },
     {
       "term_english": "Bolstering Resolve",
-      "term_translated": "Resolução Reforçada",
+      "term_translated": "Determinação Reforçada",
       "category": "weapon",
       "preserve": true,
       "source": "wh40k_wiki",
