@@ -440,8 +440,8 @@ class Project:
         return project
 
     @classmethod
-    def open(cls, folder: Path | str) -> "Project":
-        """Abre projeto existente: valida project.json e repara subpastas."""
+    def open(cls, folder: Path | str, *, read_only: bool = False) -> "Project":
+        """Valida o projeto. Com read_only, só migra o estado em memória."""
         folder = Path(folder)
         pfile = folder / PROJECT_FILE
         if not pfile.is_file():
@@ -460,11 +460,12 @@ class Project:
             )
 
         # Reparo silencioso de subpastas e campos novos ausentes.
-        try:
-            for sub in SUBDIRS:
-                (folder / sub).mkdir(exist_ok=True)
-        except OSError as exc:
-            raise ProjectError(f"Não foi possível reparar as pastas: {exc}")
+        if not read_only:
+            try:
+                for sub in SUBDIRS:
+                    (folder / sub).mkdir(exist_ok=True)
+            except OSError as exc:
+                raise ProjectError(f"Não foi possível reparar as pastas: {exc}")
 
         merged = default_state(state.get("glossary"), 0)
         merged.update({k: v for k, v in state.items()
@@ -478,7 +479,8 @@ class Project:
             merged["glossary_stamp"].update(state["glossary_stamp"])
 
         project = cls(folder, merged)
-        project.save()  # persiste reparo/migração de campos
+        if not read_only:
+            project.save()  # persiste reparo/migração de campos
         return project
 
     # ── persistência ────────────────────────────────────────────────────
