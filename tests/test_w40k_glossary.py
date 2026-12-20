@@ -551,6 +551,21 @@ class TestRtGlossaryProperNouns(unittest.TestCase):
             s, tradutor._terms_pattern(("Annals of the Imperium", "Imperium")), g)
         self.assertEqual(f("Anais de the Annals of the Imperium"), "Anais das Annals of the Imperium")
 
+    def test_build_labels_and_ui(self):
+        import tradutor
+        path = Path(__file__).resolve().parent.parent / "glossary.json"
+        sg = tradutor.SmartGlossary(str(path), "preserve")
+        for en, pt in (("Distorted Halo", "Halo Distorcido"),
+                       ("Ruinous Distorted Halo", "Halo Distorcido Ruinoso"),
+                       ("Favour of the God-Emperor", "Favor do Deus-Imperador"),
+                       ("Devotion of the Aquila", "Devoção da Áquila"),
+                       ('MK "Operative"', 'MK "Operativo"')):
+            with self.subTest(en=en):
+                self.assertTrue(sg.should_preserve(en))
+                self.assertEqual(tradutor.fullize_text(en, sg.en_to_pt_map()), pt)
+        for label in ("Trap", "Melee", "Pistol", "Heavy", "Throwing", "Holy Gifts"):
+            self.assertFalse(sg.should_preserve(label), label)
+
     def test_fullize_of_delta_string(self):
         """O delta 1.7 nasce com artigo certo na Preservada e PT na Completa."""
         import tradutor
