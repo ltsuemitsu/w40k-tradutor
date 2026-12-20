@@ -505,6 +505,18 @@ class TestRtGlossaryProperNouns(unittest.TestCase):
                 self.assertFalse(sg.should_preserve(en))
                 self.assertEqual(tradutor.fullize_text(en, mapping), pt)
 
+    def test_adherent_rank_translates_on_both_tracks(self):
+        import tradutor
+        path = Path(__file__).resolve().parent.parent / "glossary.json"
+        sg = tradutor.SmartGlossary(str(path), preserve_mode="preserve")
+        mapping = sg.en_to_pt_map()
+        for en, pt in (("Dogmatic", "Dogmático"), ("Heretical", "Herético"),
+                       ("Iconoclast", "Iconoclasta")):
+            label = f"{en} — Adherent"
+            with self.subTest(label):
+                self.assertFalse(sg.should_preserve(label))
+                self.assertEqual(tradutor.fullize_text(label, mapping), f"{pt} — Adepto")
+
     def test_rogue_trader_is_mercador_rogue(self):
         terms = self._terms()
         self.assertEqual(terms["rogue trader"]["term_translated"], "Mercador Rogue")
