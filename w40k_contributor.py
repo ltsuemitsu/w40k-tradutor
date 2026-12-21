@@ -926,9 +926,9 @@ def _build_findings(report: Dict[str, Any], tag_rows: Dict[str, list],
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _audit_summary(output_path: Path, en_path: Path, glossary_path,
-                   delta_set: set) -> Dict[str, Any]:
+                   delta_set: set, track=None) -> Dict[str, Any]:
     rep = wa.audit_output(output_path, en_path, glossary_path=glossary_path,
-                          check_articles=False)
+                          check_articles=False, track=track)
     suspects = [r for r in rep["rows"] if r["category"] == "suspect"]
     reasons = Counter(r["reason"] for r in suspects)
     failed = Counter(r["reason"] for r in rep["rows"] if r["category"] == "failed")
@@ -1050,7 +1050,7 @@ def compare_paths(contributor_path: Path | str,
         master_tags[track], _ = _tag_analysis(en_texts, texts, m_common, delta_set)
         try:
             master_audit[track] = _audit_summary(
-                master_paths[track], en_path, glossary_file, delta_set)
+                master_paths[track], en_path, glossary_file, delta_set, track=track)
         except Exception as exc:  # baseline nunca derruba a análise
             master_audit[track] = {"error": str(exc)}
     composed = _composed_ui(en_texts, contrib_texts, master_texts, common)

@@ -64,6 +64,7 @@ import w40k_audit as au
 import w40k_contributor as contrib
 import w40k_encyclopedia as enc
 import w40k_mechanics as mechanics
+import w40k_gender as gender_qa
 import w40k_glossary as gl
 import w40k_patch as pch
 import w40k_preflight as pf
@@ -3359,6 +3360,12 @@ class EncyclopediaDiagnosticDialog(QDialog):
             hint.setText("Revise números, sinais, siglas, formatação e termos em contexto. "
                          "Passe o mouse sobre Exibe para ler o original. Somente leitura, "
                          "sem bloqueio de publicação. Textos [obsolete] são ignorados.")
+        elif diagnostic is gender_qa:
+            self.setWindowTitle("Concordância dinâmica")
+            title.setText("Gênero — leituras masculina e feminina")
+            hint.setText("Compare as duas leituras com o original. O possessivo concorda com "
+                         "o substantivo, que também pode variar. Passe o mouse para ler os "
+                         "trechos. São indícios para revisão, sem correção automática.")
         hint.setObjectName("subtitle")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -3407,6 +3414,11 @@ class EncyclopediaDiagnosticDialog(QDialog):
         self.table.setHorizontalHeaderLabels(
             ["Trilha", "UUID", "Motivo", "Chave", "Exibe", "Esperado",
              "Contexto (PT)"])
+        if diagnostic is gender_qa:
+            self.table.setHorizontalHeaderLabels(
+                ["Trilha", "UUID", "Motivo", "Tag", "Masculino", "Feminino", "Contexto (PT)"])
+            for column in (4, 5):
+                self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(
             6, QHeaderView.Stretch)
         self.table.setAlternatingRowColors(True)
@@ -3457,6 +3469,10 @@ class EncyclopediaDiagnosticDialog(QDialog):
         parts = []
         for track, rep in report.get("tracks", {}).items():
             c = rep["counts"]
+            if self.diagnostic is gender_qa:
+                parts.append(f"{rl.TRACK_NAMES_PT.get(track, track)}: {rep['total_findings']} "
+                             f"alertas em {rep['affected_strings']} de {rep['total_strings']} textos")
+                continue
             if self.diagnostic is mechanics:
                 parts.append(f"{rl.TRACK_NAMES_PT.get(track, track)}: {rep['total_findings']} "
                              f"alertas em {rep['total_strings']} textos pareados")
@@ -3499,7 +3515,11 @@ class EncyclopediaDiagnosticDialog(QDialog):
             disp = QTableWidgetItem(f["display"])
             disp.setToolTip(f.get("message", ""))
             self.table.setItem(row, 4, disp)
-            self.table.setItem(row, 5, QTableWidgetItem(f["expected"]))
+            expected = QTableWidgetItem(f["expected"])
+            if self.diagnostic is gender_qa:
+                disp.setToolTip(f"Masculino: {f['display']}\nEN: {f['message']}")
+                expected.setToolTip(f"Feminino: {f['expected']}\nEN: {f['message']}")
+            self.table.setItem(row, 5, expected)
             ctx = QTableWidgetItem(f["window"][:400])
             ctx.setToolTip(f["window"])
             self.table.setItem(row, 6, ctx)
@@ -3802,6 +3822,9 @@ class AuditDialog(QDialog):
         self.btn_audit.setObjectName("primary")
         self.btn_audit.clicked.connect(self._run_audit)
         controls.addWidget(self.btn_audit)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+        controls = QHBoxLayout()
         self.btn_encyclopedia = QPushButton("🔎 Diagnóstico Encyclopedia")
         self.btn_encyclopedia.setToolTip(
             "Diagnóstico semântico dos links Encyclopedia (somente leitura, "
@@ -3811,6 +3834,9 @@ class AuditDialog(QDialog):
         self.btn_mechanics = QPushButton("Diagnóstico mecânico")
         self.btn_mechanics.clicked.connect(self._open_mechanics_diag)
         controls.addWidget(self.btn_mechanics)
+        self.btn_gender = QPushButton("Concordância dinâmica")
+        self.btn_gender.clicked.connect(self._open_gender_diag)
+        controls.addWidget(self.btn_gender)
         self.btn_contributor = QPushButton("Comparar colaborador")
         self.btn_contributor.setToolTip(
             "Compara um enGB.json externo de colaborador com o projeto "
@@ -3922,6 +3948,11 @@ class AuditDialog(QDialog):
 
     def _open_mechanics_diag(self) -> None:
         dialog = EncyclopediaDiagnosticDialog(self.project, self, diagnostic=mechanics)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _open_gender_diag(self) -> None:
+        dialog = EncyclopediaDiagnosticDialog(self.project, self, diagnostic=gender_qa)
         dialog.exec()
         dialog.deleteLater()
 
