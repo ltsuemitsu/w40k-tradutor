@@ -156,7 +156,7 @@ class TestProjectGlossary(TempProjectCase):
         self.assertEqual(stamp["name"], "Rogue Trader")
         self.assertIsNone(stamp["parent"])
         self.assertIsNone(stamp["mod_name"])
-        self.assertEqual(stamp["terms"], 2971)
+        self.assertEqual(stamp["terms"], 3210)
         dest = self.project.glossary_path()
         self.assertTrue(dest.is_file())
         data = json.loads(dest.read_text(encoding="utf-8"))
@@ -166,7 +166,7 @@ class TestProjectGlossary(TempProjectCase):
         self.assertEqual(meta["kind"], "base_game")
         self.assertEqual(meta["game"], "rogue_trader")
         self.assertEqual(meta["total_terms"], len(data["terms"]))
-        self.assertEqual(len(data["terms"]), 2971)
+        self.assertEqual(len(data["terms"]), 3210)
         # project.json aponta para o glossário do projeto.
         self.assertEqual(self.project.state["glossary"], "glossary.json")
         self.assertEqual(self.project.state["glossary_stamp"]["kind"],
@@ -207,12 +207,12 @@ class TestProjectGlossary(TempProjectCase):
         """SmartGlossary lê só 'terms' → metadata extra é inócua."""
         glossary = engine.SmartGlossary(str(REPO_ROOT / "glossary.json"),
                                         "preserve")
-        self.assertEqual(len(glossary.entries), 2971)
+        self.assertEqual(len(glossary.entries), 3210)
         # E o glossário importado (metadata carimbada) também carrega.
         self.project.import_glossary(REPO_ROOT / "glossary.json")
         local = engine.SmartGlossary(str(self.project.glossary_path()),
                                      "preserve")
-        self.assertEqual(len(local.entries), 2971)
+        self.assertEqual(len(local.entries), 3210)
 
 
 if __name__ == "__main__":

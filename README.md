@@ -330,6 +330,48 @@ vocabulário seguem as convenções de Rogue Trader. São indícios para revisã
 não uma prova de equivalência matemática ou de erro de tradução. Não altera
 arquivos, não usa API e não interfere no bloqueio de publicação.
 
+### Comparação de colaborador (QA read-only)
+
+Em **② Corrigir & Auditar → Comparar colaborador**, escolha o `enGB.json`
+externo enviado pelo colaborador (é apenas lido: nunca é importado nem
+copiado para o projeto) e, opcionalmente, o pacote anterior do mesmo
+colaborador para isolar as edições próprias da linhagem herdada. O glossário
+local do projeto tem prioridade; o da raiz do repositório é só fallback.
+Nada é gravado (nem `project.json`, nem masters, nem relatórios) e o
+resultado não bloqueia a release.
+
+A comparação cobre: estrutura (strings comuns, chaves faltando/órfãs,
+PT vazio), auditoria com as regras do projeto, tags normalizadas (perdas por
+tipo, destinos de link alterados `{g|Encyclopedia:…}`/`{d|…}`/`{uip|…}`,
+placeholders vazados e `{mf|}` extra possivelmente intencional contado à parte — ex.
+`{mf|Guardião|Guardiã}` onde o EN usa "Keeper"), classificação das diferenças
+vs cada master (iguais, redação, colaborador EN/nós PT, colaborador PT/nós EN,
+com triagem do EN: glossário preservado, glossário traduzir, UI/fórmula,
+revisar nome), nomes preservados do glossário (aceita a forma EN ou a forma
+PT do verbete), scripts inesperados (han, cirílico, mojibake…), resíduos de
+inglês fora do glossário, UI composta (`New`/`updated`/`completed`/`rumour`/
+`contract` e concordância de gênero em chaves de uma palavra) e concordância
+de gênero de Theodora (personagem feminina). A tabela mostra colaborador ×
+nosso master × esperado; filtre por grupo e passe o mouse para ler os textos
+completos.
+
+```bash
+py -3 w40k_contributor.py --project D:\Translator40k\RogueTrader \
+  --contributor "D:\Translator40k\traducao 1.7.2\enGB.json" \
+  --previous "D:\Translator40k\traducao 1.6\enGB.json"
+py -3 w40k_contributor.py --project D:\Translator40k\RogueTrader \
+  --contributor enGB.json --group tags --json
+py -3 w40k_contributor.py --input enGB.json --preserved ptBR_preserved.json \
+  --full ptBR_full.json --glossary glossary.json --contributor enGB_colab.json
+```
+
+Sem `--previous` a linhagem é omitida. No projeto, o delta EN mais novo em
+`patches/` é usado para o resumo de cobertura (`--delta` sobrescreve).
+Os achados são indícios para revisão (não bloqueiam publicação) e o comando
+não altera arquivos nem usa API. `--track both|preserved|full` limita as
+trilhas comparadas e `--limit N` encurta a lista impressa (o `--json` traz a
+lista completa).
+
 Detalhes de desenho: [`SCENARIOS.md`](SCENARIOS.md) e
 [`GUI_REDESIGN.md`](GUI_REDESIGN.md) (spec do redesign v2).
 
@@ -345,6 +387,7 @@ Detalhes de desenho: [`SCENARIOS.md`](SCENARIOS.md) e
 | `w40k_preflight.py` | Jornada ①: Pré-Voo, estimativas, cofre de chaves, subprocess |
 | `w40k_audit.py` | Jornada ②: auditoria de output + retradução cirúrgica |
 | `w40k_encyclopedia.py` | Diagnóstico semântico dos links Encyclopedia (CLI/GUI, somente leitura) |
+| `w40k_contributor.py` | Comparação read-only de pacote de colaborador (CLI/GUI, QA) |
 | `w40k_release.py` | Jornada ③: fullize, portão de auditoria, zips de release |
 | `w40k_patch.py` | Jornada ④: diff de patch, delta, merge com backups |
 | `w40k_glossary.py` | Jornada ⑤: glossário do projeto, auto-build, wiki ao vivo |
@@ -372,7 +415,7 @@ pip install openai tqdm
 python -m unittest discover -s tests
 ```
 
-**267 testes**, stdlib puro (`unittest`), sem rede e sem chaves.  
+Suíte em `unittest`, sem rede externa e sem chaves.
 CI (GitHub Actions): Ubuntu + Windows × Python 3.10/3.12 — `compileall` +
 unittest. Testes usam fixtures sintéticas: **sem** arquivos do jogo.
 
