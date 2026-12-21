@@ -330,6 +330,25 @@ vocabulário seguem as convenções de Rogue Trader. São indícios para revisã
 não uma prova de equivalência matemática ou de erro de tradução. Não altera
 arquivos, não usa API e não interfere no bloqueio de publicação.
 
+### Concordância dinâmica
+
+Em **② Corrigir & Auditar → Concordância dinâmica**, compare as leituras
+masculina e feminina de `mf` e `rt_mf`. O diagnóstico sinaliza possessivos
+variáveis ou isolados, pares herdados do original e tags ausentes ou quebradas.
+Passe o mouse sobre uma leitura para consultar o inglês. A contagem distingue
+ocorrências de textos. Um possessivo pode variar se o substantivo também
+variar. A prévia simula os dois lados; não reproduz todas as combinações
+de personagens do jogo. Não altera arquivos nem bloqueia a publicação.
+
+```bash
+py -3 w40k_gender.py --project D:/Translator40k/RogueTrader --track preserved --json
+```
+
+Sem `--track`, analisa ambas as traduções disponíveis. Para rótulos ambíguos,
+`preserved_labels` no glossário mapeia UUID completo para texto inglês exato.
+Somente a auditoria da Preservada reconhece esse par como idêntico legítimo;
+isso não trava a expressão nos diálogos nem muda a tradução da Completa.
+
 ### Comparação de colaborador (QA read-only)
 
 Em **② Corrigir & Auditar → Comparar colaborador**, escolha o `enGB.json`

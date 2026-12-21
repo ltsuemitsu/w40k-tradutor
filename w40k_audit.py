@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import w40k_preflight as _pf
 import w40k_project as wp
 import w40k_settings as _settings
+import w40k_gender as gender_qa
 
 REPO_ROOT = Path(__file__).resolve().parent
 
@@ -175,7 +176,7 @@ def _english_hits_outside_terms(module, pt: str, preserve_pattern) -> List[str]:
 
 def audit_output(output_path: Path, input_path: Path,
                  glossary_path: Optional[Path] = None,
-                 check_articles: bool = False) -> Dict[str, Any]:
+                 check_articles: bool = False, *, track: Optional[str] = None) -> Dict[str, Any]:
     """Audita um output contra o input EN.
 
     glossary_path (opcional): termos com preserve ficam em EN na trilha
@@ -211,6 +212,13 @@ def audit_output(output_path: Path, input_path: Path,
             "scripts/audit_translation.py não pôde ser carregado.")
     raw = module.audit_strings(pt_data, en_data)
     preserve_pattern = _preserve_pattern(glossary_path)
+    # A build label may also be a quest or a map name. No global term lock.
+    labels = {}
+    if track == wp.TRACK_PRESERVED and glossary_path:
+        import w40k_glossary as gl
+        reviewed = gl.load_glossary(Path(glossary_path)).get('preserved_labels')
+        if isinstance(reviewed, dict):
+            labels = reviewed
 
     rows: List[Dict[str, Any]] = []
     flagged = set()
@@ -224,7 +232,8 @@ def audit_output(output_path: Path, input_path: Path,
         en, pt = _texts(uuid)
         rows.append({"uuid": uuid, "category": category, "reason": reason,
                      "en": en, "pt": pt,
-                     "legit": category == "identical" and _identical_is_legit(en)})
+                     "legit": category == "identical" and (
+                         _identical_is_legit(en) or labels.get(uuid) == en == pt)})
         flagged.add(uuid)
 
     # O script agrupa "identical_to_en" dentro de "failed" — separar aqui
@@ -281,8 +290,8 @@ def audit_output(output_path: Path, input_path: Path,
         # Tag {mf|a|b} IGUAL à do EN = lados não traduzidos ('{mf||wo}' de
         # 'lay{mf||wo}man' virou 'leigo{mf||wo}' → 'leigowo' no jogo).
         en_tags = set(_MF_TAG_RE.findall(en))
-        if en_tags and any(tag in en_tags and re.search(r"[A-Za-z]", tag)
-                           for tag in _MF_TAG_RE.findall(pt)):
+        if en_tags and any(gender_qa.copied_pair(en, pt, match)
+                           for match in _MF_TAG_RE.finditer(pt)):
             _add(uuid, "suspect", "gender_tag_en")
             continue
         for issue in gender_tag_issues(pt):
@@ -320,7 +329,7 @@ def run_audit(project: wp.Project, track: str) -> Dict[str, Any]:
             f"Nenhum master registrado para a trilha {track}.")
     report = audit_output(output, input_path,
                           _pf.resolve_glossary_path(project, repo_root=REPO_ROOT),
-                          check_articles=(track == wp.TRACK_FULL))
+                          check_articles=(track == wp.TRACK_FULL), track=track)
     report["track"] = track
     report["date"] = datetime.now().isoformat(timespec="milliseconds")
 
